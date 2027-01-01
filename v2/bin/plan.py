@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Turn the settings of a run into a list of beams and search jobs (plan.json).
+
+All checks happen here, so a mistake stops the run before any search starts. The settings each
+engine accepts are listed in ENGINES; adding an engine means adding an entry there and a module.
+"""
+import argparse
+import csv
+import glob
+import json
+import os
+import re
+import sys
+
+import candidates
+import records
+from sigproc_header import frequency_range, mjd_to_utc, read_header
+
+REQUIRED = object()
+
+# Settings of a run and their defaults. Everything here can be set in the YAML file.
+RUN = {
+    'beams': REQUIRED, 'dm_plan': REQUIRED, 'searches': REQUIRED,
+    'output_dir': 'results', 'database': False, 'database_env': None, 'project': 'COMPACT', 'pipeline_name': 'one_ring_v2',
+    'telescope': 'meerkat', 'clean': {}, 'fold': {},
+    'keep_filterbank': False, 'keep_archives': False, 'mounts': [],
+    'images': None, 'hardware': None,      # set by the profile
+    'check': False,                        # set by 'one_ring check'
+}
+CLEAN = {
+    'rfi_filter': 'kadaneF 8 4 zdot', 'time_decimation_factor': 1, 'freq_decimation_factor': 1,
+    'nbits': 8, 'mean': 128, 'std': 6, 'extra_args': None,
+}
+FOLD = {
+    'min_snr': 8.5, 'max_candidates': 100, 'select': [],
+    'template': 'auto', 'algorithm': 'render', 'nbin_plan': '-b 32 --nbinplan 0.01 64', 'nsubband': 64,
+    'subint_length': None, 'clfd_q_value': 2.0, 'rfi_filter': None, 'extra_args': None,
+    'heuristics': True, 'pics': False, 'pics_models': None,
+}
+SEARCH = {'name': REQUIRED, 'engine': REQUIRED, 'segments': [1], 'fold': {}}
+ENGINES = {
+    'peasoup': {
+        'acc_start': None, 'acc_end': None, 'accel_tol': None, 'acc_pulse_width': None, 'keplerian_template_bank': None,
+        'dm_pulse_width': None, 'min_snr': 8.0, 'nharmonics': 4, 'total_cands_limit': 1000, 'min_freq': 0.1,
+        'max_freq': 1100.0, 'ram_limit_gb': 45.0, 'fft_size': None, 'birdie_list': None, 'chan_mask': None,
+        'extra_args': None,
+    },
+}
+
+# A value must be of the same kind as its default. These have no default, or a default that says too little.
+KINDS = {
+    'beams': 'a file name or a list', 'dm_plan': 'a list', 'searches': 'a list', 'database_env': 'text', 'images': 'a block of settings',
+    'hardware': 'text', 'name': 'text', 'engine': 'text', 'mean': 'a number', 'std': 'a number',
+    'coherent_dm': 'a number', 'start': 'a number', 'end': 'a number', 'step': 'a number',
+    'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
+    'clean': 'a block of settings', 'fold': 'a block of settings', 'subint_length': 'a number',
+    'acc_start': 'a number', 'acc_end': 'a number', 'accel_tol': 'a number', 'acc_pulse_width': 'a number', 'dm_pulse_width': 'a number',
+}
+MAY_BE_ZERO = {'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
+MAY_BE_NEGATIVE = {'acc_start', 'acc_end'}
+
+
+class SettingsError(Exception):
+    pass
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+
+
+CHECKS = {
+    'text': lambda v: isinstance(v, str), 'a list': lambda v: isinstance(v, list) and len(v) > 0,
+    'true or false': lambda v: isinstance(v, bool), 'a number': is_number,
+    'a whole number': lambda v: is_number(v) and v == int(v), 'a block of settings': lambda v: isinstance(v, dict),
+    'a file name or a list': lambda v: isinstance(v, (str, list)) and len(v) > 0,
+}
+
+
+def check_value(name, value, default, where):
+    """Raise an error that explains what is wrong with a value, if anything is. cut() checks segments."""
+    if value is None or value == default or name == 'segments' or (value is False and name in ('clean', 'fold')):
+        return
+    by_type = {bool: 'true or false', int: 'a whole number', float: 'a number', list: 'a list', dict: 'a block of settings'}
+    kind = KINDS.get(name) or by_type.get(type(default), 'text')
+    if not CHECKS[kind](value):
+        hint = '. Write large numbers as 1000000 or 1.0e+6' if 'number' in kind and re.fullmatch(r'[\d.]+[eE]\d+', str(value)) else ''
+        raise SettingsError(f'{where}: {name} must be {kind}, not {json.dumps(value)}{hint}')
+    if 'number' in kind and name not in MAY_BE_NEGATIVE and (value < 0 or (value == 0 and name not in MAY_BE_ZERO)):
+        raise SettingsError(f"{where}: {name} must {'not be negative' if name in MAY_BE_ZERO else 'be above 0'}, not {value}")
+
+
+def fill(given, allowed, where):
+    """Check a block of settings against the allowed ones and fill in the defaults."""
+    given = {} if given is None else given
+    if not isinstance(given, dict):
+        raise SettingsError(f'{where} must be a list of "setting: value" lines')
+    unknown = sorted(set(given) - set(allowed))
+    if unknown:
+        raise SettingsError(f'{where}: unknown setting {", ".join(unknown)}. Allowed: {", ".join(sorted(allowed))}')
+    missing = [key for key, default in allowed.items() if default is REQUIRED and given.get(key) is None]
+    if missing:
+        raise SettingsError(f'{where}: please set {", ".join(missing)}')
+    for key, value in given.items():
+        check_value(key, value, allowed[key], where)
+    return {key: given.get(key, None if default is REQUIRED else default) for key, default in allowed.items()}
+
+
+def safe(text):
+    """Make a string usable as a file name."""
+    return re.sub(r'[^\w.+-]', '_', str(text)).strip('_')
+
+
+def list_beams(setting, find):
+    """Return one dictionary per beam, from a CSV file or from a list of filterbanks."""
+    if isinstance(setting, str) and setting.endswith('.csv'):
+        with open(find(setting), newline='') as f:
+            rows = list(csv.DictReader(f))
+        for row in rows:
+            for column in ('target', 'beam_name', 'utc_start', 'filenames'):
+                if not row.get(column):
+                    raise SettingsError(f'{setting}: every row needs a value in the column {column}')
+            row['files'] = []
+            for pattern in row['filenames'].split():
+                matches = sorted(glob.glob(find(pattern, must_exist=False)))
+                if not matches:
+                    raise SettingsError(f"beams: {setting}: no file matches {pattern} ({row['beam_name']})")
+                row['files'] += matches
+            # Files are searched under the subband DM when there is one, as in v1.
+            row['coherent_dm'] = float(row.get('subband_dm') or row.get('coherent_dm') or 0)
+        return rows
+
+    patterns = [setting] if isinstance(setting, str) else setting
+    files = []
+    for pattern in patterns:
+        matches = sorted(glob.glob(find(pattern, must_exist=False)))
+        if not matches:
+            raise SettingsError(f'beams: no file matches {pattern}')
+        files += matches
+    beams = []
+    for path in files:
+        header = read_header(path)
+        name = os.path.splitext(os.path.basename(path))[0]
+        beams.append({'target': header.get('source_name') or 'unknown', 'beam_name': name, 'filstr': name,
+                      'utc_start': mjd_to_utc(header['tstart']), 'files': [path], 'coherent_dm': 0.0})
+    return beams
+
+
+def describe(files):
+    """Return what the search needs to know about one observation, joining its files in time."""
+    headers = [read_header(path) for path in files]
+    first = headers[0]
+    low, high = frequency_range(first)
+    return {'tsamp': first['tsamp'], 'nsamples': sum(h['nsamples'] for h in headers), 'tstart': first['tstart'],
+            'nchans': first['nchans'], 'nbits': first['nbits'], 'freq_low': low, 'freq_high': high}
+
+
+def dm_trials(row):
+    """Return the DMs of one dm_plan row, including its end."""
+    count = int(round((row['end'] - row['start']) / row['step'], 6)) + 1
+    if count < 1 or row['step'] <= 0:
+        raise SettingsError(f'dm_plan: end must not be below start, and step must be above 0: {row}')
+    return [round(row['start'] + i * row['step'], 6) for i in range(count)]
+
+
+def cut(segments, nsamples):
+    """Return the pieces of an observation to search, as (name, first sample, number of samples).
+
+    A number n gives n equal pieces. {name, start_sample, nsamples} gives one exact piece.
+    """
+    pieces = []
+    for segment in segments if isinstance(segments, list) else [segments]:
+        if isinstance(segment, dict):
+            exact = fill(segment, {'name': REQUIRED, 'start_sample': REQUIRED, 'nsamples': REQUIRED}, 'segments')
+            if exact['start_sample'] >= nsamples:
+                raise SettingsError(f"segments: {exact['name']} starts after the end of the data")
+            pieces.append((safe(exact['name']), int(exact['start_sample']), int(exact['nsamples'])))
+        elif isinstance(segment, int) and not isinstance(segment, bool) and segment > 0:
+            length = nsamples // segment
+            pieces += [('full' if segment == 1 else f'{i + 1}of{segment}', i * length, length) for i in range(segment)]
+        else:
+            raise SettingsError(f'segments: expected a number of pieces or an exact piece, not {segment!r}')
+    return pieces
+
+
+def complete_peasoup(search, find):
+    if search['keplerian_template_bank']:
+        search['keplerian_template_bank'] = find(search['keplerian_template_bank'])
+    elif search['acc_start'] is None or search['acc_end'] is None:
+        raise SettingsError(f"search {search['name']}: set acc_start and acc_end, or keplerian_template_bank")
+    elif search['acc_start'] > search['acc_end']:
+        raise SettingsError(f"search {search['name']}: acc_start is above acc_end")
+    if search['min_freq'] >= search['max_freq']:
+        raise SettingsError(f"search {search['name']}: min_freq must be below max_freq")
+    if not search['fft_size']:
+        search['fft_size'] = 2 ** (search['nsamples'] - 1).bit_length()     # next power of two
+
+
+COMPLETE = {'peasoup': complete_peasoup}
+# How 'one_ring check' describes the range of a search.
+RANGES = {
+    'peasoup': lambda s: 'template bank' if s['keplerian_template_bank'] else f"{s['acc_start']:g} to {s['acc_end']:g} m/s2",
+}
+
+
+def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
+    run = fill(settings, RUN, 'Settings')
+
+    def find(path, must_exist=True):
+        path = os.path.join(launch_dir, os.path.expanduser(str(path)))
+        if must_exist and not os.path.exists(path):
+            raise SettingsError(f'No such file: {path}. If it exists, add its directory to "mounts"')
+        return os.path.realpath(path)
+
+    # Check every setting first, then look at the data.
+    clean = None if run['clean'] is False else dict(fill(run['clean'], CLEAN, 'clean'), telescope=run['telescope'])
+    fill({} if run['fold'] is False else run['fold'], FOLD, 'fold')
+    searches = []
+    for number, given in enumerate(run['searches'], 1):
+        if not isinstance(given, dict):
+            raise SettingsError(f'searches, number {number}: expected settings such as {{name: ..., engine: ...}}, not {json.dumps(given)}')
+        where = f"searches, {given.get('name') or f'number {number}'}"
+        if given.get('engine') not in ENGINES:
+            raise SettingsError(f"{where}: engine must be one of {', '.join(ENGINES)}, not {given.get('engine')}")
+        search = fill(given, {**SEARCH, **ENGINES[given['engine']]}, where)
+        if False in (run['fold'], search['fold']):
+            search['fold'] = None
+        else:
+            search['fold'] = fill({**(run['fold'] or {}), **(search['fold'] or {})}, FOLD, f'{where}, fold')
+        search['name'] = safe(search['name'])
+        searches.append(search)
+    if len({s['name'] for s in searches}) < len(searches):
+        raise SettingsError('searches: every search needs its own name')
+    dm_plan = [fill(row, {'coherent_dm': None, 'start': REQUIRED, 'end': REQUIRED, 'step': REQUIRED}, 'dm_plan')
+               for row in run['dm_plan']]
+    for row in dm_plan:
+        dm_trials(row)
+    for search in searches:
+        cut(search['segments'], 10 ** 15)
+        if search['fold']:
+            check_fold(search['fold'], f"searches, {search['name']}, fold")
+
+    if run['database']:
+        if not run['database_env']:
+            raise SettingsError('database: true needs database_env, a file with DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD and DB_NAME')
+        find(run['database_env'])
+    book = records.open_book(run, find)
+    plan = {'pipeline_id': book.pipeline(run['pipeline_name'], repo_dir, commit), 'beams': [], 'jobs': []}
+    if clean:
+        clean['program_id'] = book.program('filtool', clean, 'pulsarx')
+
+    for beam in list_beams(run['beams'], find):
+        data = describe(beam['files'])
+        name = safe(beam.get('filstr') or f"{beam['beam_name']}_cdm{beam['coherent_dm']:g}")
+        key = safe(f"{beam['target']}_{name}")
+        if any(b['key'] == key for b in plan['beams']):
+            raise SettingsError(f'beams: two beams would both be called {key}. Give them different filstr values')
+        if not clean and len(beam['files']) > 1:
+            raise SettingsError(f'{key}: "clean: false" needs one file per beam, because cleaning joins the files')
+        ids = book.beam(beam, data)
+        plan['beams'].append({
+            'key': key, 'target': safe(beam['target']), 'beam_name': beam['beam_name'], 'utc_start': beam['utc_start'],
+            'coherent_dm': beam['coherent_dm'], 'files': beam['files'], 'clean': clean,
+            'dir': os.path.join(output_dir, safe(beam['target']), beam['utc_start'], name),
+            'pipeline_id': plan['pipeline_id'], **ids})
+
+        # What the data look like once cleaned.
+        if clean:
+            data['nsamples'] //= clean['time_decimation_factor']
+            data['tsamp'] *= clean['time_decimation_factor']
+        rows = [row for row in dm_plan if row['coherent_dm'] is None or float(row['coherent_dm']) == beam['coherent_dm']]
+        if not rows:
+            raise SettingsError(f"dm_plan: no row for {key}, which has coherent DM {beam['coherent_dm']:g}")
+        for row in rows:
+            for search in searches:
+                for segment, start, length in cut(search['segments'], data['nsamples']):
+                    plan['jobs'].append(make_job(plan['beams'][-1], data, row, search, segment, start, length,
+                                                 run, find, repo_dir, book))
+    book.finish(output_dir, searches, find)
+    return plan
+
+
+def check_fold(fold, where):
+    for block in fold['select']:
+        for field, limits in block.items() if isinstance(block, dict) else [(block, None)]:
+            if field not in candidates.FIELDS or not isinstance(limits, list) or len(limits) != 2 or not all(map(is_number, limits)):
+                raise SettingsError(f'{where}: each line of select needs ranges such as {{period: [0.001, 0.02], snr: [8, 1000]}}. '
+                                    f'It can use {", ".join(candidates.FIELDS)}')
+    if fold['pics'] and not fold['pics_models']:
+        raise SettingsError(f'{where}: pics needs pics_models, the directory with the trained models')
+
+
+def summary(plan):
+    """Describe the jobs of a run in a few lines."""
+    lines = [f"{len(plan['beams'])} beam{'s' * (len(plan['beams']) != 1)}, {len(plan['jobs'])} search job{'s' * (len(plan['jobs']) != 1)}"]
+    lines += [f"  {beam['key']}  {len(beam['files'])} file{'s' * (len(beam['files']) != 1)}" for beam in plan['beams'][:20]]
+    if len(plan['beams']) > 20:
+        lines.append(f"  ... and {len(plan['beams']) - 20} more")
+    groups = {}
+    for job in plan['jobs']:
+        s = job['search']
+        row = groups.setdefault((s['name'], job['segment']), {'jobs': 0, 'dms': 0, 'search': s, 'seconds': job['seconds'], 'fold': job['fold']})
+        row['jobs'] += 1
+        row['dms'] += len(s['dms'])
+    width = max(14, *(len(name) + 2 for name, _ in groups))
+    lines.append(f"\n  {'search':<{width}}{'engine':<10}{'segment':<10}{'length':>10}{'jobs':>7}{'DM trials':>11}  range")
+    for (name, segment), row in groups.items():
+        s = row['search']
+        lines.append(f"  {name:<{width}}{s['engine']:<10}{segment:<10}{row['seconds'] / 60:>6.1f} min{row['jobs']:>7}{row['dms']:>11}"
+                     f"  {RANGES[s['engine']](s)}{'' if row['fold'] else ', no folding'}")
+    return '\n'.join(lines)
+
+
+def make_job(beam, data, row, search, segment, start, length, run, find, repo_dir, book):
+    settings = {k: v for k, v in search.items() if k not in ('segments', 'fold')}
+    settings.update(start_sample=start, nsamples=min(length, data['nsamples'] - start), dms=dm_trials(row))
+    COMPLETE[search['engine']](settings, find)
+    label = os.path.join(f"{search['name']}_{segment}", f"dm_{row['start']:g}_{row['end']:g}")
+    job = {'beam_key': beam['key'], 'key': safe(f"{beam['key']}_{label.replace('/', '_')}"), 'engine': search['engine'],
+           'segment': segment, 'seconds': round(settings['nsamples'] * data['tsamp'], 1), 'search': settings, 'fold': None,
+           'search_dir': os.path.join(beam['dir'], 'search', label), 'fold_dir': os.path.join(beam['dir'], 'fold', label)}
+    recorded = {k: v for k, v in settings.items() if k not in ('name', 'engine', 'dms')}
+    recorded.update(dm_start=row['start'], dm_end=row['end'], dm_step=row['step'], coherent_dm=beam['coherent_dm'])
+    job['program_id'] = book.program(search['engine'], recorded, search['engine'])
+
+    if search['fold']:
+        fold = dict(search['fold'], telescope=run['telescope'])
+        if fold['template'] == 'auto':
+            band = 'lband' if data['freq_low'] + data['freq_high'] > 2000 else 'UHF'
+            fold['template'] = os.path.realpath(f'{repo_dir}/include/fold_templates/meerkat_fold_{band}.template')
+        else:
+            fold['template'] = find(fold['template'])
+        if fold['pics']:
+            fold['pics_models'] = find(fold['pics_models'])
+            if not any(name.endswith('.pkl') for name in os.listdir(fold['pics_models'])):
+                raise SettingsError(f"fold: no .pkl model files in pics_models, {fold['pics_models']}")
+        fold['program_id'] = book.program('pulsarx', {
+            'nsubband': fold['nsubband'], 'subint_length': fold['subint_length'], 'clfd_q_value': fold['clfd_q_value'],
+            'rfi_filter': fold['rfi_filter'], 'extra_args': fold['extra_args'], 'folding_algorithm': fold['algorithm'],
+            'custom_nbin_plan': fold['nbin_plan'], 'template_file': os.path.basename(fold['template']),
+            'template_path': os.path.dirname(fold['template']), 'start_frac': round(start / data['nsamples'], 8),
+            'end_frac': round(min(1, (start + length) / data['nsamples']), 8)}, 'pulsarx')
+        job['fold'] = fold
+    return job
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--settings', required=True)
+    parser.add_argument('--output', required=True)
+    parser.add_argument('--output_dir', required=True)
+    parser.add_argument('--launch_dir', required=True)
+    parser.add_argument('--repo_dir', required=True)
+    parser.add_argument('--commit', default='')
+    args = parser.parse_args()
+    try:
+        with open(args.settings) as f:
+            plan = make_plan(json.load(f), args.output_dir, args.launch_dir, args.repo_dir, args.commit)
+    except (SettingsError, records.RecordsError) as error:
+        sys.exit(f'\nPlease check your settings.\n  {error}\n')
+    with open(args.output, 'w') as f:
+        json.dump(plan, f, indent=2)
+    print(summary(plan))
+
+
+if __name__ == '__main__':
+    main()

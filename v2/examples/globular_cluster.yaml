@@ -1,0 +1,40 @@
+# Tied-array beams of a cluster, recorded in the database.
+beams: beams.csv                  # see examples/beams.csv
+output_dir: /bscratch/me/M00_search
+database: true
+database_env: /path/to/db.env     # DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_NAME
+project: COMPACT
+telescope: meerkat
+
+clean:
+  time_decimation_factor: 1
+  rfi_filter: kadaneF 8 4 zdot
+
+# Each beam uses the rows with its own coherent DM. Leave coherent_dm out to use a row for every beam.
+dm_plan:
+  - {coherent_dm: 65.0, start: 64.0, end: 65.9, step: 0.1}
+  - {coherent_dm: 67.0, start: 66.0, end: 67.9, step: 0.1}
+
+# Fold settings for all searches. A search can change any of them in its own fold block.
+fold:
+  max_candidates: 100
+  select:                         # a candidate is folded if any line accepts it
+    - {period: [0.0007, 0.02], snr: [8.0, 10000]}
+    - {period: [0.02, 10.0],   snr: [9.5, 10000]}
+
+searches:
+  - name: acc
+    engine: peasoup
+    segments: [1, 2, 4]           # full length, halves, quarters
+    acc_start: -50
+    acc_end: 50
+    accel_tol: 1.11
+    nharmonics: 4
+    min_snr: 8.0
+
+  - name: wide
+    engine: peasoup
+    segments: [8]
+    acc_start: -500
+    acc_end: 500
+    fold: {max_candidates: 30}

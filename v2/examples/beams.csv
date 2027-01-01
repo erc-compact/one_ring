@@ -1,0 +1,3 @@
+target,beam_name,utc_start,coherent_dm,filenames
+M00,cfbf00000,2024-01-01-00:00:00,65.0,/data/M00/cdm_65/cfbf00000/*.fil
+M00,cfbf00000,2024-01-01-00:00:00,67.0,/data/M00/cdm_67/cfbf00000/*.fil
