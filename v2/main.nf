@@ -12,6 +12,7 @@ include { plan       } from './modules/plan'
 include { inject; recover  } from './modules/inject'
 include { clean      } from './modules/clean'
 include { peasoup    } from './modules/peasoup'
+include { presto; prestozl } from './modules/presto'
 include { fold       } from './modules/fold'
 include { heuristics; pics } from './modules/score'
 
@@ -45,10 +46,14 @@ workflow {
         .combine(todo.flatMap { p -> p.jobs.collect { [it.beam_key, it] } }, by: 0)
         .map { key, beam, fil, job -> [beam + job, fil] }
         .branch { job, fil ->
-            peasoup: job.engine == 'peasoup'
+            peasoup:  job.engine == 'peasoup'
+            prestozl: job.engine == 'presto' && job.search.gpu
+            presto:   job.engine == 'presto'
         }
     peasoup(jobs.peasoup)
-    candidates = peasoup.out.candidates
+    presto(jobs.presto)
+    prestozl(jobs.prestozl)
+    candidates = peasoup.out.candidates.mix(presto.out.candidates, prestozl.out.candidates)
 
     // 5. Fold what each search found: (job, filterbank, candidates.xml)
     found = candidates.filter { job, fil, xml, count -> job.fold && count.toInteger() > 0 }

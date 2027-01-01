@@ -1,0 +1,16 @@
+# Acceleration and jerk searches of the same data with PRESTO.
+beams: data/*.fil
+
+dm_plan:
+  - {start: 48, end: 52, step: 0.1}
+
+searches:
+  - {name: accel, engine: presto, segments: [1, 2], acc_max: 20, max_freq: 1000, numharm: 16}   # m/s2
+
+  - name: jerk
+    engine: presto
+    gpu: true                     # PrestoZL. Remove this line to run on CPUs
+    segments: [2]
+    acc_max: 20                   # m/s2
+    jerk_max: 0.05                # m/s3
+    max_freq: 1000                # Hz, harmonics included

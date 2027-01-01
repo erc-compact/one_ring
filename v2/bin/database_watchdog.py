@@ -24,13 +24,17 @@ PROGRAMS = {
     'inject': ('program_id', lambda meta: meta['inject']['program_id']),
     'clean': ('filtool_id', lambda meta: meta['clean']['program_id']),
     'peasoup': ('peasoup_id', lambda meta: meta['program_id']),
+    'presto': ('program_id', lambda meta: meta['program_id']),
+    'prestozl': ('program_id', lambda meta: meta['program_id']),
     'fold': ('pulsarx_id', lambda meta: meta['fold']['program_id']),
     'heuristics': (None, None),
     'pics': (None, None),
 }
 # v1 decides what to do with a result from the task name. All searches are treated alike.
-V1_NAMES = {'inject': 'filtool', 'clean': 'filtool', 'peasoup': 'peasoup', 'fold': 'pulsarx', 'heuristics': 'post_folding_heuristics',
-            'pics': 'pics'}
+V1_NAMES = {'inject': 'filtool', 'clean': 'filtool', 'peasoup': 'peasoup', 'presto': 'peasoup', 'prestozl': 'peasoup',
+            'fold': 'pulsarx', 'heuristics': 'post_folding_heuristics', 'pics': 'pics'}
+# What to call them in the database, where that is not the v1 name.
+PROGRAM_NAMES = {'inject': 'inception', 'presto': 'presto', 'prestozl': 'prestozl'}
 
 
 class Lineage:
@@ -56,7 +60,7 @@ def translate(event, lineage):
         return None
 
     column, find_id = PROGRAMS[process]
-    given = {'program_name': {'inject': 'inception'}.get(process, V1_NAMES[process]), 'pipeline_id': meta['pipeline_id'],
+    given = {'program_name': PROGRAM_NAMES.get(process, V1_NAMES[process]), 'pipeline_id': meta['pipeline_id'],
              'hardware_id': meta['hardware_id'], 'beam_id': meta['beam_id'], 'input_dp': ''}
     if column:
         given[column] = find_id(meta)
