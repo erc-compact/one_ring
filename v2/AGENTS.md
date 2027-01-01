@@ -9,11 +9,12 @@ setting. This file holds what you need to change the code safely. Keep all four 
   production. v2 does call some v1 files (`scripts/`, `include/fold_templates`, `include/avro_schema`).
 - Never test against COMPACT's production checkout, database, Kafka or watchdog. Use `database: false`, or a test database
   made from `tests/schema.sql`.
+- `database/upgrade.sql` changes the database. Do not run it on a production database unless its owner asks for that.
 - Submitting to a cluster uses shared time. Try `one_ring check` and a small local run first.
 
 ## Where things are
 
-Steps: plan -> clean -> search -> fold -> score.
+Steps: plan -> (inject) -> clean -> search -> fold -> score, and recover for injections.
 
 Engines: peasoup.
 
@@ -23,6 +24,7 @@ Engines: peasoup.
 | `main.nf` | Connects the steps. Each step is a process in `modules/` |
 | `bin/plan.py` | All settings, their defaults and checks. Writes `plan.json`, the list of beams and jobs |
 | `bin/candidates.py` | Reads and writes `candidates.xml`, the file that every engine makes |
+| `bin/inject.py`, `bin/recover.py` | Add synthetic pulsars with INCEPTION, and report which were found |
 | `bin/fold.py` | Selects candidates and folds them with PulsarX |
 | `bin/records.py` | Looks up and creates database rows when a run starts |
 | `bin/database_watchdog.py` | Turns v2's event files into v1's Kafka messages. It subclasses v1's watchdog |

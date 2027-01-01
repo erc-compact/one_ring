@@ -11,6 +11,10 @@ import uuid
 from datetime import datetime
 
 
+# Programs with a table of their own, from v1. All others share the table 'program'.
+OWN_TABLE = ('filtool', 'peasoup', 'pulsarx')
+
+
 class RecordsError(Exception):
     pass
 
@@ -37,7 +41,7 @@ class NoDatabase:
         return self._number(table, settings)
 
     def beam(self, beam, data):
-        return {'beam_id': self._number(beam['target'], beam['utc_start'], beam['beam_name']), 'hardware_id': 0,
+        return {'beam_id': self._number(beam['target'], beam['utc_start'], beam['beam_name'], beam.get('copy')), 'hardware_id': 0,
                 'dp_ids': [str(uuid.uuid5(uuid.NAMESPACE_URL, path)) for path in beam['files']]}
 
     def finish(self, output_dir, searches, find):
@@ -111,6 +115,10 @@ class Database:
 
     def program(self, table, settings, image):
         image = self._image(image)
+        if table not in OWN_TABLE:
+            return self._row('program', {'name': table, 'argument_hash': fingerprint(settings),
+                                         'container_image_id': image['container_image_id']},
+                             {'settings': json.dumps(settings, sort_keys=True), **image})
         rename = {'telescope': 'telescope_name'} if table == 'filtool' else {}
         settings = {rename.get(k, k): v for k, v in settings.items()}
         extra = dict(settings)
@@ -145,6 +153,12 @@ class Database:
                 'nbits': data['nbits'], 'mjd_start': data['tstart'], 'freq_start_mhz': data['freq_low'],
                 'freq_end_mhz': data['freq_high'], 'coherent_dm': beam['coherent_dm']}, new_id=uuid.uuid4().bytes)
             ids.append(str(uuid.UUID(bytes=bytes(found))))
+        if beam['inject']:
+            # Injected data get their own beam, so their candidates are never taken for real ones.
+            beam_type = self._row('beam_type', {'name': 'INJECTED'})
+            beam_id = self._row('beam', {'name': f"{beam['beam_name']}_inj{beam['copy']}", 'pointing_id': pointing,
+                                         'beam_type_id': beam_type},
+                                {'ra_str': ra, 'dec_str': dec, 'tsamp': data['tsamp'], 'is_coherent': 1})
         return {'beam_id': beam_id, 'hardware_id': self.hardware_id, 'dp_ids': ids}
 
     def finish(self, output_dir, searches, find):

@@ -4,6 +4,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 
 * [quick_look.yaml](examples/quick_look.yaml): the shortest useful search
 * [globular_cluster.yaml](examples/globular_cluster.yaml): tied-array beams, with the database
+* [injection.yaml](examples/injection.yaml): synthetic pulsars
 
 ---
 
@@ -13,6 +14,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [Every Search](#every-search)
 * [peasoup](#peasoup)
 * [Folding](#folding)
+* [Injection](#injection)
 
 ---
 
@@ -26,6 +28,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 | `output_dir` | `results` | Where results go |
 | `clean` | on | Settings for filtool, see below. `clean: false` searches the files as they are |
 | `fold` | on | See [Folding](#folding). `fold: false` stops after the search |
+| `inject` | off | See [Injection](#injection) |
 | `telescope` | `meerkat` | Passed to filtool and PulsarX |
 | `database`, `database_env` | `false` | Record the run in the database, with the login in this file |
 | `project`, `pipeline_name` | `COMPACT`, `one_ring_v2` | Names used in the database |
@@ -91,4 +94,25 @@ These go in the `fold` block of the run, for all searches, or of one search.
 | `nsubband`, `subint_length` | 64, auto | Subbands, and the length of a subintegration in s. `auto` is 1/64 of the segment |
 | `algorithm`, `clfd_q_value`, `rfi_filter`, `extra_args` | `render`, 2, none, none | Passed to PulsarX |
 
+---
 
+## Injection
+
+These go in the `inject` block. `inception` itself, the path to your copy of INCEPTION, is a setting of the run.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `pulsars` | | The pulsars to add, with INCEPTION's own parameter names |
+| `common` | none | Parameters shared by all of them. `DM_const: historical` and `DM_smear: exact` are always set unless you change them |
+| `plan` | | An INCEPTION plan file, instead of `pulsars` and `common` |
+| `copies` | 1 | Make this many injected versions of each beam, each with its own random numbers |
+| `seed` | 1 | Change it to draw new random numbers |
+| `originals` | `false` | Also search the beams without injected pulsars |
+| `noise` | none | `[mean, std]` replaces the data with Gaussian noise first |
+| `ephem` | `builtin` | Solar system ephemeris |
+
+### injections_found.csv
+
+* Injected beams are named `<beam>_inj1`, `<beam>_inj2` and so on. In the database they have their own type, `INJECTED`, so their candidates can't be mistaken for real ones.
+* The table gives the spin period and acceleration that each segment should show, orbit included. For a template bank search it gives the pulsar's own period.
+* A pulsar outside every `dm_plan` row is not listed. Neither is one injected from a PINT ephemeris.

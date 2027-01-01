@@ -19,16 +19,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..
 import kafka_watchdog as v1       # noqa: E402
 from uuid_utils import UUIDUtility      # noqa: E402
 
-# v2 process -> (table with its settings, where its id is in the task's meta map)
+# v2 process -> (column of the processing table with the id of its settings, where that id is in the task's meta map)
 PROGRAMS = {
-    'clean': ('filtool', lambda meta: meta['clean']['program_id']),
-    'peasoup': ('peasoup', lambda meta: meta['program_id']),
-    'fold': ('pulsarx', lambda meta: meta['fold']['program_id']),
+    'inject': ('program_id', lambda meta: meta['inject']['program_id']),
+    'clean': ('filtool_id', lambda meta: meta['clean']['program_id']),
+    'peasoup': ('peasoup_id', lambda meta: meta['program_id']),
+    'fold': ('pulsarx_id', lambda meta: meta['fold']['program_id']),
     'heuristics': (None, None),
     'pics': (None, None),
 }
 # v1 decides what to do with a result from the task name. All searches are treated alike.
-V1_NAMES = {'clean': 'filtool', 'peasoup': 'peasoup', 'fold': 'pulsarx', 'heuristics': 'post_folding_heuristics',
+V1_NAMES = {'inject': 'filtool', 'clean': 'filtool', 'peasoup': 'peasoup', 'fold': 'pulsarx', 'heuristics': 'post_folding_heuristics',
             'pics': 'pics'}
 
 
@@ -54,19 +55,19 @@ def translate(event, lineage):
     if process not in PROGRAMS or not isinstance(meta, dict):
         return None
 
-    table, find_id = PROGRAMS[process]
-    given = {'program_name': table or V1_NAMES[process], 'pipeline_id': meta['pipeline_id'],
+    column, find_id = PROGRAMS[process]
+    given = {'program_name': {'inject': 'inception'}.get(process, V1_NAMES[process]), 'pipeline_id': meta['pipeline_id'],
              'hardware_id': meta['hardware_id'], 'beam_id': meta['beam_id'], 'input_dp': ''}
-    if table:
-        given[f'{table}_id'] = find_id(meta)
-    if process == 'clean':
+    if column:
+        given[column] = find_id(meta)
+    if process == 'inject' or (process == 'clean' and not meta['inject']):
         linked = meta['dp_ids']
     else:
         linked = [dp for value in inputs.values() for dp in lineage.find(value)]
     given['input_dp_id'] = ' '.join(dict.fromkeys(linked))
 
     results = {item['name']: item['value'] for item in event['task']['outputs'] if item['value'] is not None}
-    if process == 'clean':
+    if process in ('inject', 'clean'):
         results['coherent_dm'] = meta['coherent_dm']
     if process == 'fold':
         given['foldGroupName'] = meta['search']['name']
@@ -81,6 +82,11 @@ def translate(event, lineage):
 
 class Parser(v1.ProcessDataParser):
     lineage = Lineage()
+
+    def __init__(self, data):
+        super().__init__(data)
+        for fields in self.fields_by_status.values():
+            fields['inputs'].append('program_id')
 
     def parse(self):
         translated = (translate(event, self.lineage) for event in self.data)
@@ -152,6 +158,7 @@ class Processor(v1.JsonFileProcessor):
 
 v1_results = v1.DataProductOutputHandler
 v1.ProcessDataParser = Parser
+v1.ProcessingHandler.column_order.append('program_id')
 v1.DataProductOutputHandler = Results
 v1.JsonFileProcessor = Processor
 

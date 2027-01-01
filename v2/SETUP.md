@@ -28,7 +28,12 @@ There is nothing to compile. The command you need is `one_ring/v2/one_ring`. The
 
 ## Step 3: Get the Images
 
-**With Docker**, Nextflow pulls the images from Docker Hub the first time it needs them.
+**With Docker**, Nextflow pulls the images from Docker Hub the first time it needs them. A few small ones have to be built once:
+
+```bash
+cd one_ring
+docker build -t one_ring_inception v2/docker/inception     # to inject synthetic pulsars
+```
 
 **On Contra**, all images are in place and `-profile contra` points to them.
 
@@ -129,7 +134,32 @@ fold:
 
 ---
 
-## Step 8: (Optional) Use the Database
+## Step 8: (Optional) Inject Synthetic Pulsars
+
+This shows what your search can find. [INCEPTION](https://github.com/erc-compact/inception) adds the pulsars to the raw data, before cleaning, and v2 then searches them like any other data.
+
+```bash
+git clone https://github.com/erc-compact/inception      # version 1.0.16 or later. Not needed on Contra
+```
+
+```yaml
+inception: /path/to/inception
+inject:
+  copies: 3
+  pulsars:
+    - {ID: fast, P0: 0.004, DM: 50, SNR: 20, A0: 15}
+    - {ID: orbit, P0: {rng: uniform, low: 0.002, high: 0.02}, DM: 50.5, SNR: 20, binary_period: 6, M2: 0.2}
+```
+
+The parameter names are INCEPTION's own. `A0` is the acceleration in m/s², `binary_period` is in hours, and `SNR` is the folded S/N over the whole observation.
+
+Afterwards, `injections_found.csv` has one line per pulsar and search job, with the strongest candidate that matches in frequency (or a simple harmonic of it) and DM.
+
+Recommendation: Use at most 10 pulsars per beam, because more start to hide each other. Check faint matches by their folds, since a match can also be chance.
+
+---
+
+## Step 9: (Optional) Use the Database
 
 Create a `.env` file with your DB credentials, and never commit it:
 
@@ -152,9 +182,11 @@ This needs the [`nf-live-tracking`](https://github.com/vishnubk/nf-live-tracking
 
 v2 adds the target, pointing, beams and filterbanks to the database if they are not there yet. It does not upload antennas and beam shapes. Use v1's `upload_data.py` for those.
 
+**Important**: peasoup searches work with v1's database as it is. `inject` needs one new table and one new column. Ask whoever manages the database to apply [database/upgrade.sql](database/upgrade.sql) first. v1 keeps working after it.
+
 ---
 
-## Step 9: Check and Launch the Search
+## Step 10: Check and Launch the Search
 
 ```bash
 one_ring check my_search.yaml -profile contra
@@ -178,9 +210,9 @@ You can add any other Nextflow option too, for example `-w /your/workdir`.
 
 ---
 
-## Step 10: (Optional) Run the Watchdog
+## Step 11: (Optional) Run the Watchdog
 
-With `database: true`, every task writes an event file to `<output_dir>/database_events`. Copy v1's `scripts/watchdog.yaml`, set `directory` to that path, and point the two lookup tables to `file_type.csv` and `candidate_filter.csv` in the same directory. Then run, from the top of the repository:
+With `database: true`, every task writes an event file to `<output_dir>/database_events`. Copy v1's `scripts/watchdog.yaml`, set `directory` to that path, and point the two lookup tables to `file_type.csv` and `candidate_filter.csv` in the same directory. Also set `processing_schema_file` to `v2/database/Processing.avsc`. Then run, from the top of the repository:
 
 ```bash
 apptainer run -B /mnt /path/to/watchdog_latest.sif
@@ -191,7 +223,7 @@ You can start it during the search or afterwards.
 
 ---
 
-## Step 11: Look at the Results
+## Step 12: Look at the Results
 
 The fold plots and tables are in `<output_dir>/<target>/<start time>/<beam>/fold`. See [Results](README.md#results) for the whole layout.
 
