@@ -53,9 +53,13 @@ ENGINES = {
         'min_freq': 1.0, 'max_freq': None, 'downsample': 1, 'rednoise': False, 'mask': None, 'zaplist': None, 'nsub': None, 'remove_harmonics': True,
         'total_cands_limit': 1000, 'batch_size': 1, 'processes': None, 'extra_args': None,
     },
+    'riptide': {
+        'period_min': 0.5, 'period_max': 20.0, 'ranges': None, 'min_snr': 7.0, 'median_width': 5.0,
+        'downsample': None, 'mask': None, 'nsub': None, 'remove_harmonics': True, 'total_cands_limit': 1000, 'plots': False,
+    },
 }
 # What 'snr' means differs between engines, and so does the level worth folding.
-FOLD_ABOVE = {'presto': 6.0}
+FOLD_ABOVE = {'presto': 6.0, 'riptide': 8.0}
 
 # A value must be of the same kind as its default. These have no default, or a default that says too little.
 KINDS = {
@@ -66,7 +70,8 @@ KINDS = {
     'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
     'clean': 'a block of settings', 'fold': 'a block of settings', 'subint_length': 'a number',
     'acc_max': 'a number', 'jerk_max': 'a number', 'zmax': 'a whole number', 'wmax': 'a whole number', 'max_freq': 'a number',
-    'min_snr': 'a number', 'nsub': 'a whole number', 'processes': 'a whole number',
+    'period_min': 'a number', 'period_max': 'a number', 'bins_min': 'a whole number', 'bins_max': 'a whole number', 'ranges': 'a list',
+    'downsample': 'a whole number', 'min_snr': 'a number', 'nsub': 'a whole number', 'processes': 'a whole number',
     'acc_start': 'a number', 'acc_end': 'a number', 'accel_tol': 'a number', 'acc_pulse_width': 'a number', 'dm_pulse_width': 'a number',
 }
 MAY_BE_ZERO = {'zmax', 'wmax', 'acc_max', 'jerk_max', 'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
@@ -290,11 +295,37 @@ def complete_presto(search, find, tsamp):
             search[name] = find(search[name])
 
 
-COMPLETE = {'peasoup': complete_peasoup, 'presto': complete_presto}
+def complete_riptide(search, find, tsamp):
+    if search['mask']:
+        search['mask'] = find(search['mask'])
+    if not search['ranges']:
+        # An FFA needs several pulses. More phase bins for longer periods, as in riptide's example configuration.
+        longest = min(search['period_max'], search['nsamples'] * tsamp / 8)
+        if search['period_min'] >= longest:
+            raise SettingsError(f"search {search['name']}: period_min must be below period_max and below 1/8 of the segment length")
+        search['ranges'] = []
+        for low, high, bins in ((0, 0.5, 240), (0.5, 2, 480), (2, float('inf'), 960)):
+            low, high = max(low, search['period_min']), min(high, longest)
+            if low < high:
+                bins = min(bins, int(low / tsamp / 1.09))
+                search['ranges'].append({'period_min': low, 'period_max': round(high, 6), 'bins_min': bins, 'bins_max': int(bins * 1.085)})
+    keys = dict.fromkeys(('period_min', 'period_max', 'bins_min', 'bins_max'), REQUIRED)
+    search['ranges'] = [fill(row, keys, f"search {search['name']}, ranges") for row in search['ranges']]
+    if any(row['period_min'] >= row['period_max'] or row['bins_min'] > row['bins_max'] for row in search['ranges']):
+        raise SettingsError(f"search {search['name']}, ranges: every minimum must be below its maximum")
+    finest = min(row['period_min'] / row['bins_max'] for row in search['ranges'])
+    if search['ranges'][0]['bins_min'] < 16 or finest < tsamp:
+        raise SettingsError(f"search {search['name']}: the data are sampled too slowly for the shortest period")
+    if not search['downsample']:
+        search['downsample'] = min(128, int(finest / tsamp))        # keeps the time series small
+
+
+COMPLETE = {'peasoup': complete_peasoup, 'presto': complete_presto, 'riptide': complete_riptide}
 # How 'one_ring check' describes the range of a search.
 RANGES = {
     'peasoup': lambda s: 'template bank' if s['keplerian_template_bank'] else f"{s['acc_start']:g} to {s['acc_end']:g} m/s2",
     'presto': describe_presto,
+    'riptide': lambda s: f"periods {s['ranges'][0]['period_min']:g} to {s['ranges'][-1]['period_max']:g} s",
 }
 
 

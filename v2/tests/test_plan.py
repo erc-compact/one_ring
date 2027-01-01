@@ -211,6 +211,26 @@ class Presto(Case):
         self.assertEqual(len(presto_search.sift(found, 600, remove_harmonics=False)), 3)
 
 
+class Riptide(Case):
+    def ranges(self, tsamp=256e-6, nsamples=10 ** 7, **settings):
+        search = {'name': 'slow', 'nsamples': nsamples, **plan.ENGINES['riptide'], **settings}
+        plan.complete_riptide(search, None, tsamp)
+        return search
+
+    def test_ranges(self):
+        search = self.ranges(period_min=0.3)
+        self.assertEqual([(r['period_min'], r['period_max']) for r in search['ranges']], [(0.3, 0.5), (0.5, 2), (2, 20)])
+        for row in search['ranges']:
+            self.assertGreaterEqual(row['period_min'] / row['bins_max'], search['downsample'] * 256e-6)
+
+    def test_period_is_limited_by_the_segment(self):
+        self.assertEqual(self.ranges(nsamples=80000)['ranges'][-1]['period_max'], 2.56)
+        with self.assertRaisesRegex(plan.SettingsError, '1/8 of the segment'):
+            self.ranges(nsamples=8000)
+        with self.assertRaisesRegex(plan.SettingsError, 'sampled too slowly'):
+            self.ranges(tsamp=0.05)
+
+
 class Candidates(Case):
     def test_round_trip(self):
         path = f'{self.dir}/candidates.xml'

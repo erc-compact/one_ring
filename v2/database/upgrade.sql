@@ -2,7 +2,7 @@
 -- v1 keeps working after this, because nothing existing changes.
 CREATE TABLE IF NOT EXISTS program (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,               -- inception, presto, ...
+    name VARCHAR(255) NOT NULL,               -- inception, presto or riptide
     settings LONGTEXT NOT NULL,               -- all settings, as JSON
     argument_hash VARCHAR(255) NOT NULL,      -- SHA-256 of the settings
     container_image_name VARCHAR(255),

@@ -28,6 +28,7 @@
 * One YAML file per search. Every setting is checked before the first job starts, and `one_ring check` shows all jobs without running them.
 * Acceleration ([Johnston & Kulkarni 1991](https://ui.adsabs.harvard.edu/abs/1991ApJ...368..504J/abstract)) and template bank searches ([Knispel 2011](https://ui.adsabs.harvard.edu/abs/2011PhDT.......293K/abstract), [Balakrishnan et al. 2022](https://ui.adsabs.harvard.edu/abs/2022MNRAS.511.1265B/abstract)) with peasoup.
 * Acceleration ([Ransom et al. 2002](https://arxiv.org/abs/astro-ph/0204349)) and jerk searches ([Andersen & Ransom 2018](https://arxiv.org/abs/1807.07900)) with PRESTO, on CPUs, or on GPUs with PrestoZL.
+* Fast folding searches for slow pulsars with riptide ([Morello et al. 2020](https://arxiv.org/abs/2004.03701)).
 * Injection of synthetic pulsars with [INCEPTION](https://github.com/erc-compact/inception), and a table of which ones each search found.
 * Folding with PulsarX, and scoring with PICS ([Zhu et al. 2014](https://arxiv.org/abs/1309.0776)) and v1's post-folding heuristics.
 * Runs with or without the One Ring database.
