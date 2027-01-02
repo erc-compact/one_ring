@@ -144,7 +144,8 @@ v2/
 * v2's default settings are lighter than COMPACT's: they keep and fold fewer candidates.
 * To run the unit tests: `python3 -m unittest discover v2/tests`
 * To check every file in `examples/`, without running a search: `v2/tests/check_examples.sh`
-* GitHub runs both on every pull request, in about a minute. They need no GPU, so they do not search any data.
+* To search and fold two fake pulsars with PRESTO, riptide and PulsarX: `v2/tests/search_test.sh`. It needs Docker and the riptide image, but no GPU
+* GitHub runs all three on every pull request that changes v2. peasoup needs a GPU, so test it on Contra before a release.
 
 ---
 

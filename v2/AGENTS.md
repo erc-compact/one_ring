@@ -37,11 +37,13 @@ Engines: peasoup, PRESTO, riptide.
 ```bash
 python3 -m unittest discover v2/tests                     # seconds, needs only numpy
 v2/tests/check_examples.sh                                # under a minute, 'check' on every file in examples/
+v2/tests/search_test.sh                                   # 1-2 minutes, needs Docker: finds and folds two fake pulsars
 v2/one_ring check my_search.yaml -profile docker          # lists the jobs, runs nothing
 ```
 
-GitHub runs the first two on every pull request (`.github/workflows/v2-tests.yml`). Keep them short, and free of containers,
-GPUs and databases. An example that names a new kind of file needs a line in `check_examples.sh` that replaces it.
+GitHub runs the first three on pull requests (`.github/workflows/`). Keep the first two free of containers, and all of them short.
+An example that names a new kind of file needs a line in `check_examples.sh` that replaces it. Nothing on GitHub runs peasoup,
+because it needs a GPU: after a change to it, run a short search on a machine that has one.
 
 For a full run, make data with `tests/make_filterbank.py` and run it with `-profile docker`. Then run it again with
 `-resume`: only `plan` should repeat. If you touched anything that goes to the database, run with `database: true` and a test
@@ -62,6 +64,8 @@ database, then `tests/watchdog_without_kafka.py`.
   matching order.
 - **Resume:** inputs must be the same, and in the same order, in every run. Sort anything collected from several jobs.
 - **Empty results:** a search or fold that finds nothing is a success and must be recorded as one.
+- **Users in Docker:** the containers run as the person who started the run, who is not in the image's list of users. `conf/docker.config`
+  adds them, because PRESTO crashes without it. Test as a normal user: as root, nothing of this shows.
 
 ## Add an engine
 
