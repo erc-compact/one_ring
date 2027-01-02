@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# One Ring v2:
+#   one_ring check my_search.yaml -profile contra      check the settings and list the jobs, without running them
+#   one_ring run   my_search.yaml -profile contra      run them. Any Nextflow run option can follow, such as -resume
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+if [[ $# -lt 2 || ( "$1" != "run" && "$1" != "check" ) ]]; then
+    echo "Usage: one_ring <check|run> <search.yaml> -profile <docker|contra> [-resume] [Nextflow options]" >&2
+    exit 1
+fi
+command="$1"; search="$2"; shift 2
+[[ -f "$search" ]] || { echo "No such file: $search" >&2; exit 1; }
+
+# -C makes Nextflow read only the files named here, even when it is started from the repository
+# root, where the v1 nextflow.config lives. It also makes it ignore -c, so your -c files are added here.
+config="$HERE/nextflow.config"
+options=()
+# Runs that use the database need a Nextflow plugin, and plugins have to be named before the YAML is read.
+if [[ "$command" == "check" ]]; then options=(--check true)
+elif grep -Eq '^database:[[:space:]]*true' "$search"; then config="$HERE/conf/database.config"; fi
+configs=(-C "$config")
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "-c" && $# -gt 1 ]]; then configs+=(-C "$2"); shift; else options+=("$1"); fi
+    shift
+done
+
+exec nextflow "${configs[@]}" run "$HERE/main.nf" -params-file "$search" "${options[@]}"

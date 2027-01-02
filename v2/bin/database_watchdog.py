@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Send the progress and results of a v2 run to the database, through Kafka.
+
+This is the v1 watchdog with a small translation in front: v2 tasks carry their ids in one 'meta' map
+and any search engine writes candidates.xml, while v1 expects separate inputs and peasoup's name.
+
+    database_watchdog.py watchdog.yaml        (the same settings file as v1)
+"""
+import json
+import os
+import sys
+import traceback
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'scripts'))
+import kafka_watchdog as v1       # noqa: E402
+from uuid_utils import UUIDUtility      # noqa: E402
+
+# v2 process -> (table with its settings, where its id is in the task's meta map)
+PROGRAMS = {
+    'clean': ('filtool', lambda meta: meta['clean']['program_id']),
+    'peasoup': ('peasoup', lambda meta: meta['program_id']),
+    'fold': ('pulsarx', lambda meta: meta['fold']['program_id']),
+    'heuristics': (None, None),
+    'pics': (None, None),
+}
+# v1 decides what to do with a result from the task name. All searches are treated alike.
+V1_NAMES = {'clean': 'filtool', 'peasoup': 'peasoup', 'fold': 'pulsarx', 'heuristics': 'post_folding_heuristics',
+            'pics': 'pics'}
+
+
+class Lineage:
+    """Remembers which data product each file is, so that a task's inputs can be linked."""
+
+    def __init__(self):
+        self.ids = {}
+
+    def remember(self, workdir, names, ids):
+        self.ids.update({os.path.join(workdir, name): dp for name, dp in zip(names.split(), ids.split())})
+
+    def find(self, value):
+        paths = value if isinstance(value, list) else [value]
+        return [self.ids[p] for p in (str(path).removeprefix('file://') for path in paths) if p in self.ids]
+
+
+def translate(event, lineage):
+    """Return a v2 event in the form the v1 watchdog reads, or None if it is not recorded."""
+    process = event['task']['process'].split(':')[-1]
+    inputs = {item['name']: item['value'] for item in event['task']['inputs']}
+    meta = inputs.pop('job', None) or inputs.pop('beam', None)
+    if process not in PROGRAMS or not isinstance(meta, dict):
+        return None
+
+    table, find_id = PROGRAMS[process]
+    given = {'program_name': table or V1_NAMES[process], 'pipeline_id': meta['pipeline_id'],
+             'hardware_id': meta['hardware_id'], 'beam_id': meta['beam_id'], 'input_dp': ''}
+    if table:
+        given[f'{table}_id'] = find_id(meta)
+    if process == 'clean':
+        linked = meta['dp_ids']
+    else:
+        linked = [dp for value in inputs.values() for dp in lineage.find(value)]
+    given['input_dp_id'] = ' '.join(dict.fromkeys(linked))
+
+    results = {item['name']: item['value'] for item in event['task']['outputs'] if item['value'] is not None}
+    if process == 'clean':
+        results['coherent_dm'] = meta['coherent_dm']
+    if process == 'fold':
+        given['foldGroupName'] = meta['search']['name']
+    if event['status'] == 'COMPLETED' and results.get('output_dp'):
+        lineage.remember(event['workdir'], results['output_dp'], results['output_dp_id'])
+
+    def listed(values):
+        return [{'name': name, 'value': value} for name, value in values.items()]
+    return {**event, 'task_name': V1_NAMES[process],
+            'task': {**event['task'], 'inputs': listed(given), 'outputs': listed(results)}}
+
+
+class Parser(v1.ProcessDataParser):
+    lineage = Lineage()
+
+    def parse(self):
+        translated = (translate(event, self.lineage) for event in self.data)
+        self.data = [event for event in translated if event]
+        # A fold that selected nothing has finished but has no products to record.
+        return [r for r in super().parse() if r['status'] != 'COMPLETED' or r.get('output_dp')]
+
+
+def recall(directory):
+    """Read the finished tasks of earlier event files, so a restarted watchdog can still link inputs."""
+    for name in sorted(os.listdir(directory)):
+        if name.endswith('.json'):
+            with open(os.path.join(directory, name)) as f:
+                for event in json.load(f):
+                    translate(event, Parser.lineage)
+
+
+class Results(v1.DataProductOutputHandler):
+    """Adds the jerk, which v1 leaves out, and accepts searches without candidates and any PICS model."""
+
+    @staticmethod
+    def get_xml_cands(xml_file):
+        if ET.parse(xml_file).getroot().find('candidates/candidate') is None:
+            return pd.DataFrame()
+        return v1_results.get_xml_cands(xml_file)
+
+    def pics_to_kafka_producer(self, results_csv_file):
+        # v1 looks for the model files next to the directory it was started from, and quits if there are none.
+        table = pd.read_csv(results_csv_file)
+        prefix = 'cand_tracker_database_uuid_'
+        for column in table.columns[table.columns.str.startswith(prefix)]:
+            model = column[len(prefix):]
+            filters = self.candidate_filter_lookup_table
+            filter_id = int(filters.loc[filters['name'] == model, 'id'].values[0])
+            for _, row in table.iterrows():
+                self.kafka_producer_candidate_tracker.produce_message(self.candidate_tracker_topic, {
+                    'id': UUIDUtility.convert_uuid_string_to_binary(row[column]),
+                    'search_candidate_id': UUIDUtility.convert_uuid_string_to_binary(row['search_candidates_database_uuid']),
+                    'fold_candidate_id': UUIDUtility.convert_uuid_string_to_binary(row['fold_candidates_database_uuid']),
+                    'candidate_filter_id': filter_id, 'value': float(row[model]) if np.isfinite(row[model]) else None})
+
+    def xml_to_kafka_producer(self, xml_file, *args, **kwargs):
+        jerks = {row['search_candidates_database_uuid']: row['jerk'] for _, row in self.get_xml_cands(xml_file).iterrows()}
+        producer = self.kafka_producer_search_candidate
+
+        class WithJerk:
+            @staticmethod
+            def produce_message(topic, message):
+                jerk = jerks[UUIDUtility.convert_binary_uuid_to_string(message['id'])]
+                producer.produce_message(topic, {**message, 'jerk': f'{jerk:.15f}'})
+
+        self.kafka_producer_search_candidate = WithJerk
+        try:
+            super().xml_to_kafka_producer(xml_file, *args, **kwargs)
+        finally:
+            self.kafka_producer_search_candidate = producer
+
+
+class Processor(v1.JsonFileProcessor):
+    """Records each task by itself, so that a problem with one does not lose the others or stop the watchdog."""
+
+    def process_data(self, data):
+        for item in data:
+            try:
+                super().process_data([item])
+            except (Exception, SystemExit):
+                v1.logging.error(f"Could not record {item['task_name']} in {item.get('workdir')}:\n{traceback.format_exc()}")
+
+
+v1_results = v1.DataProductOutputHandler
+v1.ProcessDataParser = Parser
+v1.DataProductOutputHandler = Results
+v1.JsonFileProcessor = Processor
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    settings = v1.load_config(sys.argv[1])
+    recall(settings['directory'])
+    v1.main(settings)
