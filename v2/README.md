@@ -143,6 +143,8 @@ v2/
 * Template bank candidates are the exception. Their `segment_pepoch` is the start of the segment, and `period` is the pulsar's own period. The orbit is in `pb` (days), `a1` (light seconds), `t0` (MJD) and `omega` (degrees).
 * v2's default settings are lighter than COMPACT's: they keep and fold fewer candidates.
 * To run the unit tests: `python3 -m unittest discover v2/tests`
+* To check every file in `examples/`, without running a search: `v2/tests/check_examples.sh`
+* GitHub runs both on every pull request, in about a minute. They need no GPU, so they do not search any data.
 
 ---
 

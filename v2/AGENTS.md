@@ -36,8 +36,12 @@ Engines: peasoup, PRESTO, riptide.
 
 ```bash
 python3 -m unittest discover v2/tests                     # seconds, needs only numpy
+v2/tests/check_examples.sh                                # under a minute, 'check' on every file in examples/
 v2/one_ring check my_search.yaml -profile docker          # lists the jobs, runs nothing
 ```
+
+GitHub runs the first two on every pull request (`.github/workflows/v2-tests.yml`). Keep them short, and free of containers,
+GPUs and databases. An example that names a new kind of file needs a line in `check_examples.sh` that replaces it.
 
 For a full run, make data with `tests/make_filterbank.py` and run it with `-profile docker`. Then run it again with
 `-resume`: only `plan` should repeat. If you touched anything that goes to the database, run with `database: true` and a test

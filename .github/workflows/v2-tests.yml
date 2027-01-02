@@ -1,0 +1,37 @@
+# Quick tests of One Ring v2, without containers or a GPU. To run them yourself, see the end of v2/README.md.
+name: v2 tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest        # has Java, which Nextflow needs
+    timeout-minutes: 10
+    env:
+      NXF_VER: 24.10.5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install numpy
+      - name: Unit tests
+        run: python3 -m unittest discover v2/tests
+      - name: Install Nextflow
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL --retry 3 -o "$HOME/bin/nextflow" "https://github.com/nextflow-io/nextflow/releases/download/v$NXF_VER/nextflow"
+          chmod +x "$HOME/bin/nextflow"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Check every example
+        run: v2/tests/check_examples.sh
