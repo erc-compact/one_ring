@@ -6,6 +6,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [globular_cluster.yaml](examples/globular_cluster.yaml): tied-array beams, with the database
 * [injection.yaml](examples/injection.yaml): synthetic pulsars
 * [jerk_search.yaml](examples/jerk_search.yaml): acceleration and jerk searches with PRESTO
+* [slow_pulsars.yaml](examples/slow_pulsars.yaml): riptide
 
 ---
 
@@ -15,6 +16,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [Every Search](#every-search)
 * [peasoup](#peasoup)
 * [presto](#presto)
+* [riptide](#riptide)
 * [Folding](#folding)
 * [Injection](#injection)
 
@@ -54,7 +56,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 | Setting | Default | Meaning |
 |---|---|---|
 | `name` | required | Your name for the search; used in directory names |
-| `engine` | required | `peasoup` or `presto` |
+| `engine` | required | `peasoup`, `presto` or `riptide` |
 | `segments` | `[1]` | `2` searches both halves, and `[1, 2, 4]` the full length, both halves and all quarters. `{name: start, start_sample: 0, nsamples: 1000000}` is one exact piece. Samples are counted after cleaning |
 | `fold` | | Changes any fold setting for this search only; `fold: false` skips folding |
 
@@ -116,13 +118,32 @@ PRESTO stops at z = 1200 and w = 4000. If a search needs more, v2 stops before a
 
 ---
 
+## riptide
+
+Fast folding search with [riptide](https://github.com/v-morello/riptide), for slow pulsars with narrow pulses.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `period_min`, `period_max` | 0.5, 20 | Periods to search, in s. `period_max` is lowered to 1/8 of the segment if it is longer |
+| `min_snr` | 7 | Detection threshold |
+| `median_width` | 5 | Running median in s that removes slow baseline changes. Keep it well above the pulse width |
+| `ranges` | auto | Replaces `period_min` and `period_max` with rows of `period_min`, `period_max`, `bins_min` and `bins_max` |
+| `downsample` | auto | As much as the phase bins allow |
+| `remove_harmonics` | `true` | Drop signals related to a stronger one, with the same risk as for presto |
+| `plots` | `false` | Also save riptide's own plot of every candidate |
+| `mask`, `nsub`, `total_cands_limit` | none, auto, 1000 | As for presto |
+
+The time series of all DMs are written to the work directory at once. They take 4 bytes per sample and DM, after downsampling.
+
+---
+
 ## Folding
 
 These go in the `fold` block of the run, for all searches, or of one search.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `min_snr` | 8.5; presto 6 | Fold candidates at or above this search S/N |
+| `min_snr` | 8.5; presto 6; riptide 8 | Fold candidates at or above this search S/N |
 | `select` | none | Replaces `min_snr` with ranges, for example `{period: [0.001, 0.02], snr: [8, 1000]}`. A candidate is folded if any line accepts it. You can use any value in `candidates.xml`, such as `dm`, `acc` or `nh` |
 | `max_candidates` | 100 | Fold at most this many per job, strongest first |
 | `template` | `auto` | Fold template. `auto` picks the MeerKAT L-band or UHF one |

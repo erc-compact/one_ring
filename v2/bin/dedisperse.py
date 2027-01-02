@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Dedisperse one piece of a filterbank with PRESTO's prepsubband, for the searches that need time series.
 
+As a script, write all DMs to a directory, with details of the piece in piece.json.
+
 Only the standard library is used, because the PRESTO images have little else.
 """
+import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
+
+from sigproc_header import read_header
 
 
 def run(*command, log):
@@ -71,3 +77,22 @@ class Piece:
                 '-numdms', len(part), '-dmprec', decimals, '-downsamp', self.down, '-offset', self.start,
                 '-numout', self.length, *mask, '-o', f'{directory}/s', self.filterbank, log='prepsubband.log')
             yield part, [f'{directory}/s_DM{dm:.{decimals}f}' for dm in part]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--filterbank', required=True)
+    parser.add_argument('--settings', required=True, help='JSON file with the search settings')
+    parser.add_argument('--threads', type=int, default=1)
+    parser.add_argument('--output', required=True)
+    args = parser.parse_args()
+    with open(args.settings) as f:
+        piece = Piece(args.filterbank, read_header(args.filterbank), json.load(f))
+    for part, _ in piece.dedisperse(args.output, args.threads):
+        print(f'Dedispersed DM {part[0]} to {part[-1]}')
+    with open(f'{args.output}/piece.json', 'w') as f:
+        json.dump({'length': piece.length, 'segment': piece.segment()}, f)
+
+
+if __name__ == '__main__':
+    main()

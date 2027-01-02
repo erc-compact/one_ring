@@ -13,6 +13,7 @@ include { inject; recover  } from './modules/inject'
 include { clean      } from './modules/clean'
 include { peasoup    } from './modules/peasoup'
 include { presto; prestozl } from './modules/presto'
+include { dedisperse; riptide } from './modules/riptide'
 include { fold       } from './modules/fold'
 include { heuristics; pics } from './modules/score'
 
@@ -49,11 +50,14 @@ workflow {
             peasoup:  job.engine == 'peasoup'
             prestozl: job.engine == 'presto' && job.search.gpu
             presto:   job.engine == 'presto'
+            riptide:  job.engine == 'riptide'
         }
     peasoup(jobs.peasoup)
     presto(jobs.presto)
     prestozl(jobs.prestozl)
-    candidates = peasoup.out.candidates.mix(presto.out.candidates, prestozl.out.candidates)
+    riptide(dedisperse(jobs.riptide))
+    candidates = peasoup.out.candidates
+        .mix(presto.out.candidates, prestozl.out.candidates, riptide.out.candidates)
 
     // 5. Fold what each search found: (job, filterbank, candidates.xml)
     found = candidates.filter { job, fil, xml, count -> job.fold && count.toInteger() > 0 }

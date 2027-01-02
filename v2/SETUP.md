@@ -33,6 +33,7 @@ There is nothing to compile. The command you need is `one_ring/v2/one_ring`. The
 ```bash
 cd one_ring
 docker build -t one_ring_inception v2/docker/inception     # to inject synthetic pulsars
+docker build -t one_ring_riptide v2/docker/riptide         # for riptide searches
 docker build -t one_ring_prestozl v2/docker/prestozl       # for PrestoZL on newer GPUs, see below
 ```
 
@@ -86,12 +87,14 @@ Each row becomes a separate job. A row with `coherent_dm` is only used for beams
 searches:
   - {name: acc, engine: peasoup, acc_start: -50, acc_end: 50, segments: [1, 2, 4]}
   - {name: jerk, engine: presto, gpu: true, acc_max: 20, jerk_max: 0.05, max_freq: 1000, segments: [2]}
+  - {name: slow, engine: riptide, period_min: 0.5, period_max: 20}
 ```
 
 You can list as many as you like, and each needs its own `name`.
 
 * **peasoup** searches accelerations or an orbital template bank on GPUs.
 * **presto** searches accelerations and jerks. With `gpu: true` it uses [PrestoZL](https://github.com/zhejianglab/PrestoZL).
+* **riptide** is best for slow pulsars with narrow pulses. It assumes a constant period, so leave accelerated pulsars to the other engines.
 
 ### Segments
 
@@ -117,7 +120,7 @@ searches:
 
 ## Step 7: Folding Configuration
 
-Without any settings, v2 folds the 100 strongest candidates of each job that are above an S/N of 8.5 (6 for presto). To choose yourself:
+Without any settings, v2 folds the 100 strongest candidates of each job that are above an S/N of 8.5 (6 for presto and 8 for riptide). To choose yourself:
 
 ```yaml
 fold:

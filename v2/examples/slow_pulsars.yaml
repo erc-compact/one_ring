@@ -1,0 +1,12 @@
+# Slow pulsars with an FFA, next to a normal acceleration search of the same data.
+beams: data/*.fil
+
+# RFI cleaning can remove the strong pulses of a slow pulsar, so keep it gentle.
+clean: {rfi_filter: zdot}
+
+dm_plan:
+  - {start: 48, end: 52, step: 0.5}
+
+searches:
+  - {name: slow, engine: riptide, period_min: 0.5, period_max: 20}
+  - {name: acc50, engine: peasoup, acc_start: -50, acc_end: 50}
