@@ -8,6 +8,7 @@ import argparse
 import csv
 import glob
 import json
+import math
 import os
 import re
 import sys
@@ -47,7 +48,14 @@ ENGINES = {
         'max_freq': 1100.0, 'ram_limit_gb': 45.0, 'fft_size': None, 'birdie_list': None, 'chan_mask': None,
         'extra_args': None,
     },
+    'presto': {
+        'gpu': False, 'acc_max': None, 'jerk_max': None, 'zmax': None, 'wmax': None, 'numharm': 8, 'min_sigma': 4.0,
+        'min_freq': 1.0, 'max_freq': None, 'downsample': 1, 'rednoise': False, 'mask': None, 'zaplist': None, 'nsub': None, 'remove_harmonics': True,
+        'total_cands_limit': 1000, 'batch_size': 1, 'processes': None, 'extra_args': None,
+    },
 }
+# What 'snr' means differs between engines, and so does the level worth folding.
+FOLD_ABOVE = {'presto': 6.0}
 
 # A value must be of the same kind as its default. These have no default, or a default that says too little.
 KINDS = {
@@ -57,9 +65,11 @@ KINDS = {
     'coherent_dm': 'a number', 'start': 'a number', 'end': 'a number', 'step': 'a number',
     'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
     'clean': 'a block of settings', 'fold': 'a block of settings', 'subint_length': 'a number',
+    'acc_max': 'a number', 'jerk_max': 'a number', 'zmax': 'a whole number', 'wmax': 'a whole number', 'max_freq': 'a number',
+    'min_snr': 'a number', 'nsub': 'a whole number', 'processes': 'a whole number',
     'acc_start': 'a number', 'acc_end': 'a number', 'accel_tol': 'a number', 'acc_pulse_width': 'a number', 'dm_pulse_width': 'a number',
 }
-MAY_BE_ZERO = {'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
+MAY_BE_ZERO = {'zmax', 'wmax', 'acc_max', 'jerk_max', 'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
 MAY_BE_NEGATIVE = {'acc_start', 'acc_end'}
 
 
@@ -224,7 +234,7 @@ def with_injections(beams, inject, plan):
                 'inception': inject['inception'], 'program_id': inject['program_id']}}
 
 
-def complete_peasoup(search, find):
+def complete_peasoup(search, find, tsamp):
     if search['keplerian_template_bank']:
         search['keplerian_template_bank'] = find(search['keplerian_template_bank'])
     elif search['acc_start'] is None or search['acc_end'] is None:
@@ -237,10 +247,54 @@ def complete_peasoup(search, find):
         search['fft_size'] = 2 ** (search['nsamples'] - 1).bit_length()     # next power of two
 
 
-COMPLETE = {'peasoup': complete_peasoup}
+LIGHT_SPEED = 299792458.0
+
+
+def fourier_bins(search, tsamp):
+    """Turn acc_max and jerk_max into PRESTO's zmax and wmax for the length of this segment."""
+    seconds = search['nsamples'] * tsamp
+    # PRESTO's limits, and the steps in which it searches.
+    for physical, unit, bins, power, limit, step in (('acc_max', 'm/s2', 'zmax', 2, 1200, 2), ('jerk_max', 'm/s3', 'wmax', 3, 4000, 20)):
+        where = f"search {search['name']}, segment of {seconds / 60:.1f} min"
+        if search[physical] is not None:
+            if search[bins] is not None:
+                raise SettingsError(f"search {search['name']}: set {physical} or {bins}, not both")
+            if not search['max_freq']:
+                raise SettingsError(f"search {search['name']}: {physical} needs max_freq, the highest frequency to search in Hz, harmonics included")
+            per_unit = search['max_freq'] * seconds ** power / LIGHT_SPEED
+            search[bins] = step * math.ceil(round(search[physical] * per_unit / step, 6))
+            if search[bins] > limit:
+                raise SettingsError(f"{where}: {physical} {search[physical]:g} {unit} at {search['max_freq']:g} Hz needs {bins} {search[bins]}, and "
+                                    f'PRESTO stops at {limit}. The most it can do here is {limit / per_unit:.3g} {unit}. '
+                                    f'Use shorter segments, or lower {physical} or max_freq')
+        elif search[bins] is not None and search[bins] > limit:
+            raise SettingsError(f"search {search['name']}: {bins} must not be above {limit}, PRESTO's limit")
+    if search['zmax'] is None:
+        search['zmax'] = 200
+
+
+def describe_presto(search):
+    parts = [f"{search[physical]:g} {unit} ({bins} {search[bins]})" if search[physical] is not None else f'{bins} {search[bins]}'
+             for physical, unit, bins in (('acc_max', 'm/s2', 'zmax'), ('jerk_max', 'm/s3', 'wmax')) if search[bins] is not None]
+    return 'up to ' + ', '.join(parts) + (', GPU' if search['gpu'] else '')
+
+
+def complete_presto(search, find, tsamp):
+    if search['numharm'] not in (1, 2, 4, 8, 16, 32):
+        raise SettingsError(f"search {search['name']}: numharm must be 1, 2, 4, 8, 16 or 32")
+    if search['max_freq'] and search['min_freq'] >= search['max_freq']:
+        raise SettingsError(f"search {search['name']}: min_freq must be below max_freq")
+    fourier_bins(search, tsamp)
+    for name in ('mask', 'zaplist'):
+        if search[name]:
+            search[name] = find(search[name])
+
+
+COMPLETE = {'peasoup': complete_peasoup, 'presto': complete_presto}
 # How 'one_ring check' describes the range of a search.
 RANGES = {
     'peasoup': lambda s: 'template bank' if s['keplerian_template_bank'] else f"{s['acc_start']:g} to {s['acc_end']:g} m/s2",
+    'presto': describe_presto,
 }
 
 
@@ -274,7 +328,8 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
         if False in (run['fold'], search['fold']):
             search['fold'] = None
         else:
-            search['fold'] = fill({**(run['fold'] or {}), **(search['fold'] or {})}, FOLD, f'{where}, fold')
+            allowed = {**FOLD, 'min_snr': FOLD_ABOVE.get(search['engine'], FOLD['min_snr'])}
+            search['fold'] = fill({**(run['fold'] or {}), **(search['fold'] or {})}, allowed, f'{where}, fold')
         search['name'] = safe(search['name'])
         searches.append(search)
     if len({s['name'] for s in searches}) < len(searches):
@@ -369,14 +424,15 @@ def summary(plan):
 def make_job(beam, data, row, search, segment, start, length, run, find, repo_dir, book):
     settings = {k: v for k, v in search.items() if k not in ('segments', 'fold')}
     settings.update(start_sample=start, nsamples=min(length, data['nsamples'] - start), dms=dm_trials(row))
-    COMPLETE[search['engine']](settings, find)
+    COMPLETE[search['engine']](settings, find, data['tsamp'])
     label = os.path.join(f"{search['name']}_{segment}", f"dm_{row['start']:g}_{row['end']:g}")
     job = {'beam_key': beam['key'], 'key': safe(f"{beam['key']}_{label.replace('/', '_')}"), 'engine': search['engine'],
            'segment': segment, 'seconds': round(settings['nsamples'] * data['tsamp'], 1), 'search': settings, 'fold': None,
            'search_dir': os.path.join(beam['dir'], 'search', label), 'fold_dir': os.path.join(beam['dir'], 'fold', label)}
     recorded = {k: v for k, v in settings.items() if k not in ('name', 'engine', 'dms')}
     recorded.update(dm_start=row['start'], dm_end=row['end'], dm_step=row['step'], coherent_dm=beam['coherent_dm'])
-    job['program_id'] = book.program(search['engine'], recorded, search['engine'])
+    image = 'prestozl' if search.get('gpu') else search['engine']
+    job['program_id'] = book.program(search['engine'], recorded, image)
 
     if search['fold']:
         fold = dict(search['fold'], telescope=run['telescope'])

@@ -33,7 +33,10 @@ There is nothing to compile. The command you need is `one_ring/v2/one_ring`. The
 ```bash
 cd one_ring
 docker build -t one_ring_inception v2/docker/inception     # to inject synthetic pulsars
+docker build -t one_ring_prestozl v2/docker/prestozl       # for PrestoZL on newer GPUs, see below
 ```
+
+**Important**: The public PrestoZL image fails on newer GPUs such as the RTX 6000 Ada with `CUFFT_INTERNAL_ERROR`. If you see this, build the image above and add `images: {prestozl: one_ring_prestozl}` to your YAML file.
 
 **On Contra**, all images are in place and `-profile contra` points to them.
 
@@ -82,11 +85,13 @@ Each row becomes a separate job. A row with `coherent_dm` is only used for beams
 ```yaml
 searches:
   - {name: acc, engine: peasoup, acc_start: -50, acc_end: 50, segments: [1, 2, 4]}
+  - {name: jerk, engine: presto, gpu: true, acc_max: 20, jerk_max: 0.05, max_freq: 1000, segments: [2]}
 ```
 
 You can list as many as you like, and each needs its own `name`.
 
 * **peasoup** searches accelerations or an orbital template bank on GPUs.
+* **presto** searches accelerations and jerks. With `gpu: true` it uses [PrestoZL](https://github.com/zhejianglab/PrestoZL).
 
 ### Segments
 
@@ -112,7 +117,7 @@ searches:
 
 ## Step 7: Folding Configuration
 
-Without any settings, v2 folds the 100 strongest candidates of each job that are above an S/N of 8.5. To choose yourself:
+Without any settings, v2 folds the 100 strongest candidates of each job that are above an S/N of 8.5 (6 for presto). To choose yourself:
 
 ```yaml
 fold:
@@ -182,7 +187,7 @@ This needs the [`nf-live-tracking`](https://github.com/vishnubk/nf-live-tracking
 
 v2 adds the target, pointing, beams and filterbanks to the database if they are not there yet. It does not upload antennas and beam shapes. Use v1's `upload_data.py` for those.
 
-**Important**: peasoup searches work with v1's database as it is. `inject` needs one new table and one new column. Ask whoever manages the database to apply [database/upgrade.sql](database/upgrade.sql) first. v1 keeps working after it.
+**Important**: peasoup searches work with v1's database as it is. `inject` and the other engines need one new table and one new column. Ask whoever manages the database to apply [database/upgrade.sql](database/upgrade.sql) first. v1 keeps working after it.
 
 ---
 

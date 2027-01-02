@@ -16,7 +16,7 @@ setting. This file holds what you need to change the code safely. Keep all four 
 
 Steps: plan -> (inject) -> clean -> search -> fold -> score, and recover for injections.
 
-Engines: peasoup.
+Engines: peasoup, PRESTO.
 
 | File | What it does |
 |---|---|
@@ -24,6 +24,7 @@ Engines: peasoup.
 | `main.nf` | Connects the steps. Each step is a process in `modules/` |
 | `bin/plan.py` | All settings, their defaults and checks. Writes `plan.json`, the list of beams and jobs |
 | `bin/candidates.py` | Reads and writes `candidates.xml`, the file that every engine makes |
+| `bin/dedisperse.py`, `bin/presto_search.py` | Dedisperse with PRESTO, run its searches and convert the results |
 | `bin/inject.py`, `bin/recover.py` | Add synthetic pulsars with INCEPTION, and report which were found |
 | `bin/fold.py` | Selects candidates and folds them with PulsarX |
 | `bin/records.py` | Looks up and creates database rows when a run starts |

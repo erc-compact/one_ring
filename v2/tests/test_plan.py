@@ -12,8 +12,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.join(HERE, '..', '..')
 sys.path.insert(0, os.path.join(HERE, '..', 'bin'))
 import candidates       # noqa: E402
+import dedisperse       # noqa: E402
 import fold             # noqa: E402
 import plan             # noqa: E402
+import presto_search    # noqa: E402
 import recover          # noqa: E402
 
 NSAMPLES = 10000
@@ -153,6 +155,60 @@ class Injection(Case):
         bank = [{'period': 1 / 100.03, 'snr': 9, 'dm': 10, 'acc': 0, 'pb': 0.1, 'a1': 1}]
         self.assertEqual(recover.find(100, 0, 10, bank, 600, lambda period: 1)[1], '1/1')
         self.assertIsNone(recover.find(100, 0, 10, [{**bank[0], 'pb': 0}], 600, lambda period: 1))
+
+
+class Presto(Case):
+    def test_settings(self):
+        job = self.plan(searches=[{'name': 'jerk', 'engine': 'presto', 'wmax': 100}])['jobs'][0]
+        self.assertEqual((job['search']['wmax'], job['search']['zmax'], job['fold']['min_snr']), (100, 200, 6.0))
+
+    def test_physical_units(self):
+        # 1 hour, 500 Hz, 50 m/s^2 is 1080.7 bins; 0.01 m/s^3 is 778.1 bins.
+        def bins(**settings):
+            search = {'name': 'p', 'nsamples': 3600000, **plan.ENGINES['presto'], 'max_freq': 500, **settings}
+            plan.complete_presto(search, str, 1e-3)
+            return search['zmax'], search['wmax'], plan.describe_presto(search)
+        self.assertEqual(bins(acc_max=50, jerk_max=0.01),
+                         (1082, 780, 'up to 50 m/s2 (zmax 1082), 0.01 m/s3 (wmax 780)'))
+        self.assertEqual(bins(jerk_max=0.01)[:2], (200, 780))
+        self.assertEqual(bins(acc_max=0)[:2], (0, None))
+        for settings, message in (({'acc_max': 60}, r'segment of 60.0 min.*zmax 1298.*The most it can do here is 55.5 m/s2'),
+                                  ({'acc_max': 5, 'zmax': 10}, 'acc_max or zmax, not both'), ({'zmax': 1300}, 'not be above 1200'),
+                                  ({'acc_max': 5, 'max_freq': None}, 'acc_max needs max_freq'), ({'min_freq': 600}, 'min_freq must be below')):
+            with self.assertRaisesRegex(plan.SettingsError, message):
+                bins(**settings)
+
+    def test_negative_zmax(self):
+        self.refuses('zmax must not be negative', searches=[{'name': 'p', 'engine': 'presto', 'zmax': -5}])
+
+    def test_fast_length(self):
+        self.assertEqual([dedisperse.fast_length(n) for n in (1001, 2 ** 20, 13)], [1000, 2 ** 20, 12])
+
+    def test_subbands(self):
+        self.assertEqual([dedisperse.subbands(n) for n in (64, 4096, 1000)], [64, 256, 250])
+
+    def test_conversion(self):
+        # f = 200 Hz, 40 m/s^2 and 0.5 m/s^3 in the middle of 600 s, as accelsearch reports it.
+        c, duration = 299792458.0, 600.0
+        z, w = -40 * 200 * duration ** 2 / c, -0.5 * 200 * duration ** 3 / c
+        record = presto_search.CAND_RECORD.pack(200 * duration + w / 24, 0, z, 0, w, *[0] * 12)
+        path = f'{self.dir}/x_ACCEL_50_JERK_200'
+        with open(path + '.cand', 'wb') as f:
+            f.write(record)
+        with open(path, 'w') as f:
+            f.write('header\nheader\n----\n1 12.5 90. 80. 4 5.0(1) and more\n\nmore tables\n')
+        found, = presto_search.read_accelsearch(path, 11, duration)
+        self.assertAlmostEqual(found['period'], 0.005, places=12)
+        self.assertAlmostEqual(found['acc'], 40, places=6)
+        self.assertAlmostEqual(found['jerk'], 0.5, places=6)
+        self.assertEqual((found['snr'], found['nh']), (12.5, 2))
+
+    def test_sift(self):
+        def cand(frequency, snr, dm=10):
+            return {'period': 1 / frequency, 'snr': snr, 'dm': dm, 'acc': 0, 'jerk': 0}
+        found = [cand(100, 9, 11), cand(100.001, 12), cand(200.002, 8), cand(33.3, 7)]
+        self.assertEqual([(c['snr'], c['nassoc']) for c in presto_search.sift(found, 600)], [(12, 2), (7, 0)])
+        self.assertEqual(len(presto_search.sift(found, 600, remove_harmonics=False)), 3)
 
 
 class Candidates(Case):

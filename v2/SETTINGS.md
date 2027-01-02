@@ -5,6 +5,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [quick_look.yaml](examples/quick_look.yaml): the shortest useful search
 * [globular_cluster.yaml](examples/globular_cluster.yaml): tied-array beams, with the database
 * [injection.yaml](examples/injection.yaml): synthetic pulsars
+* [jerk_search.yaml](examples/jerk_search.yaml): acceleration and jerk searches with PRESTO
 
 ---
 
@@ -13,6 +14,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [The Run](#the-run)
 * [Every Search](#every-search)
 * [peasoup](#peasoup)
+* [presto](#presto)
 * [Folding](#folding)
 * [Injection](#injection)
 
@@ -52,7 +54,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 | Setting | Default | Meaning |
 |---|---|---|
 | `name` | required | Your name for the search; used in directory names |
-| `engine` | required | `peasoup` |
+| `engine` | required | `peasoup` or `presto` |
 | `segments` | `[1]` | `2` searches both halves, and `[1, 2, 4]` the full length, both halves and all quarters. `{name: start, start_sample: 0, nsamples: 1000000}` is one exact piece. Samples are counted after cleaning |
 | `fold` | | Changes any fold setting for this search only; `fold: false` skips folding |
 
@@ -78,13 +80,49 @@ Acceleration or template bank search on GPUs. Set `acc_start` and `acc_end`, or 
 
 ---
 
+## presto
+
+Fourier-domain acceleration and jerk search with PRESTO on CPUs. `gpu: true` uses [PrestoZL](https://github.com/zhejianglab/PrestoZL), its GPU version, with the same settings and results.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `gpu` | `false` | Search with PrestoZL on a GPU |
+| `acc_max` | none | Search -`acc_max` to +`acc_max`, in m/s². Needs `max_freq` |
+| `jerk_max` | none | Also search -`jerk_max` to +`jerk_max`, in m/s³. Needs `max_freq` |
+| `zmax` | 200 | Instead of `acc_max`: the largest drift, in Fourier bins |
+| `wmax` | none | Instead of `jerk_max`: the largest change of the drift, in bins |
+| `numharm` | 8 | Harmonics summed: 1, 2, 4, 8, 16 or 32 |
+| `min_sigma` | 4 | Detection threshold |
+| `min_freq` | 1 | Lowest spin frequency in Hz |
+| `max_freq` | none | Highest frequency in Hz, harmonics included: 1000 covers two harmonics of a 500 Hz pulsar. Lowering it makes jerk searches much faster |
+| `remove_harmonics` | `true` | Drop signals whose frequency is a simple ratio of a stronger one |
+| `downsample`, `nsub`, `mask` | 1, auto, none | For `prepsubband`. `mask` is an rfifind mask |
+| `rednoise`, `zaplist` | `false`, none | Whiten the spectrum with `rednoise`; frequencies to ignore |
+| `processes` | auto | DMs searched at once: one per CPU, or 1 on a GPU |
+| `batch_size` | 1 | PrestoZL's `-batchsize` |
+| `total_cands_limit`, `extra_args` | 1000, none | As for peasoup; `extra_args` go to `accelsearch` |
+
+### Accelerations and Fourier bins
+
+PRESTO works in Fourier bins. An acceleration *a* moves a harmonic at frequency *f* by z = *a f T*² / *c* bins in a segment of length *T*, and a jerk *j* gives w = *j f T*³ / *c*. v2 converts `acc_max` and `jerk_max` for each segment at `max_freq`, so the full range is covered at every frequency. `one_ring check` shows the values.
+
+PRESTO stops at z = 1200 and w = 4000. If a search needs more, v2 stops before any job starts and tells you the largest range that fits. Large ranges are slow.
+
+### Notes
+
+* `remove_harmonics` can also drop a real pulsar whose frequency is close to a simple ratio of a brighter one's. Set it to `false` when a field has bright known pulsars, as many globular clusters do.
+* In `candidates.xml`, `snr` holds PRESTO's sigma.
+* The end of each segment is trimmed by up to about 1%, to a length that is quick to transform.
+
+---
+
 ## Folding
 
 These go in the `fold` block of the run, for all searches, or of one search.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `min_snr` | 8.5 | Fold candidates at or above this search S/N |
+| `min_snr` | 8.5; presto 6 | Fold candidates at or above this search S/N |
 | `select` | none | Replaces `min_snr` with ranges, for example `{period: [0.001, 0.02], snr: [8, 1000]}`. A candidate is folded if any line accepts it. You can use any value in `candidates.xml`, such as `dm`, `acc` or `nh` |
 | `max_candidates` | 100 | Fold at most this many per job, strongest first |
 | `template` | `auto` | Fold template. `auto` picks the MeerKAT L-band or UHF one |
