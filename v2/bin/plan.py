@@ -22,11 +22,13 @@ REQUIRED = object()
 RUN = {
     'beams': REQUIRED, 'dm_plan': REQUIRED, 'searches': REQUIRED,
     'output_dir': 'results', 'database': False, 'database_env': None, 'project': 'COMPACT', 'pipeline_name': 'one_ring_v2',
-    'telescope': 'meerkat', 'clean': {}, 'fold': {},
+    'telescope': 'meerkat', 'inject': None, 'clean': {}, 'fold': {},
     'keep_filterbank': False, 'keep_archives': False, 'mounts': [],
-    'images': None, 'hardware': None,      # set by the profile
+    'images': None, 'hardware': None, 'inception': None,      # set by the profile
     'check': False,                        # set by 'one_ring check'
 }
+INJECT = {'plan': None, 'pulsars': None, 'common': {}, 'copies': 1, 'seed': 1, 'originals': False, 'noise': None,
+          'ephem': 'builtin'}
 CLEAN = {
     'rfi_filter': 'kadaneF 8 4 zdot', 'time_decimation_factor': 1, 'freq_decimation_factor': 1,
     'nbits': 8, 'mean': 128, 'std': 6, 'extra_args': None,
@@ -51,12 +53,13 @@ ENGINES = {
 KINDS = {
     'beams': 'a file name or a list', 'dm_plan': 'a list', 'searches': 'a list', 'database_env': 'text', 'images': 'a block of settings',
     'hardware': 'text', 'name': 'text', 'engine': 'text', 'mean': 'a number', 'std': 'a number',
+    'inject': 'a block of settings', 'inception': 'text', 'pulsars': 'a list', 'noise': 'a list', 'plan': 'text',
     'coherent_dm': 'a number', 'start': 'a number', 'end': 'a number', 'step': 'a number',
     'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
     'clean': 'a block of settings', 'fold': 'a block of settings', 'subint_length': 'a number',
     'acc_start': 'a number', 'acc_end': 'a number', 'accel_tol': 'a number', 'acc_pulse_width': 'a number', 'dm_pulse_width': 'a number',
 }
-MAY_BE_ZERO = {'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
+MAY_BE_ZERO = {'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
 MAY_BE_NEGATIVE = {'acc_start', 'acc_end'}
 
 
@@ -182,6 +185,45 @@ def cut(segments, nsamples):
     return pieces
 
 
+def injection_plan(inject, find):
+    """Return the INCEPTION plan of a run, without its seed. File names inside it are made absolute."""
+    if (inject['plan'] is None) == (inject['pulsars'] is None):
+        raise SettingsError('inject: set either plan, an INCEPTION plan file, or pulsars, a list of them')
+    if inject['plan']:
+        with open(find(inject['plan'])) as f:
+            plan = json.load(f)
+    else:
+        plan = {'psr_global': inject['common'], 'pulsars': inject['pulsars']}
+    if not plan.get('pulsars') or any('ID' not in p or not ('SNR' in p or 'SNR' in plan['psr_global']) for p in plan['pulsars']):
+        raise SettingsError('inject: every pulsar needs an ID and an SNR')
+
+    def absolute(value):
+        if isinstance(value, dict):
+            return {k: absolute(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [absolute(v) for v in value]
+        is_file = isinstance(value, str) and value.endswith(('.npy', '.par', '.polycos', '.txt'))
+        return find(value) if is_file else value
+
+    # The usual choices for data that PulsarX and PRESTO will read. The plan can override them.
+    shared = {'DM_const': 'historical', 'DM_smear': 'exact', **plan.get('psr_global', {})}
+    pulsars = [{**p, **({} if 'pint_polycos' in p else {'create_parfile': 'pulsarx'})} for p in plan['pulsars']]
+    return absolute({'psr_global': shared, 'pulsars': pulsars})
+
+
+def with_injections(beams, inject, plan):
+    """Replace each beam by its injected copies, each with its own random numbers."""
+    for beam in beams:
+        if not inject or inject['originals']:
+            yield {**beam, 'inject': None}
+        for copy in range(1, (inject['copies'] if inject else 0) + 1):
+            seed = int(records.fingerprint([inject['seed'], beam['files'], copy])[:8], 16)
+            shared = {'cDM': beam['coherent_dm'], **plan['psr_global'], 'injection_id': 'injected', 'global_seed': seed}
+            yield {**beam, 'copy': copy, 'inject': {
+                'plan': {**plan, 'psr_global': shared}, 'noise': inject['noise'], 'ephem': inject['ephem'],
+                'inception': inject['inception'], 'program_id': inject['program_id']}}
+
+
 def complete_peasoup(search, find):
     if search['keplerian_template_bank']:
         search['keplerian_template_bank'] = find(search['keplerian_template_bank'])
@@ -213,6 +255,13 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
 
     # Check every setting first, then look at the data.
     clean = None if run['clean'] is False else dict(fill(run['clean'], CLEAN, 'clean'), telescope=run['telescope'])
+    inject = injection = None
+    if run['inject']:
+        inject = fill(run['inject'], INJECT, 'inject')
+        if not run['inception']:
+            raise SettingsError('inject needs "inception", the directory with a copy of github.com/erc-compact/inception')
+        inject['inception'] = find(run['inception'])
+        injection = injection_plan(inject, find)
     fill({} if run['fold'] is False else run['fold'], FOLD, 'fold')
     searches = []
     for number, given in enumerate(run['searches'], 1):
@@ -247,19 +296,26 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
     plan = {'pipeline_id': book.pipeline(run['pipeline_name'], repo_dir, commit), 'beams': [], 'jobs': []}
     if clean:
         clean['program_id'] = book.program('filtool', clean, 'pulsarx')
+    if inject:
+        inject['program_id'] = book.program('inception', {
+            'plan': injection, 'seed': inject['seed'], 'noise': inject['noise'], 'ephem': inject['ephem']}, 'inception')
 
-    for beam in list_beams(run['beams'], find):
+    for beam in with_injections(list_beams(run['beams'], find), inject, injection):
         data = describe(beam['files'])
         name = safe(beam.get('filstr') or f"{beam['beam_name']}_cdm{beam['coherent_dm']:g}")
+        if beam['inject']:
+            if not all(path.endswith('.fil') for path in beam['files']):
+                raise SettingsError(f'{name}: INCEPTION can only inject into SIGPROC filterbanks (.fil)')
+            name += f"_inj{beam['copy']}"
         key = safe(f"{beam['target']}_{name}")
         if any(b['key'] == key for b in plan['beams']):
             raise SettingsError(f'beams: two beams would both be called {key}. Give them different filstr values')
-        if not clean and len(beam['files']) > 1:
+        if not clean and not beam['inject'] and len(beam['files']) > 1:
             raise SettingsError(f'{key}: "clean: false" needs one file per beam, because cleaning joins the files')
         ids = book.beam(beam, data)
         plan['beams'].append({
             'key': key, 'target': safe(beam['target']), 'beam_name': beam['beam_name'], 'utc_start': beam['utc_start'],
-            'coherent_dm': beam['coherent_dm'], 'files': beam['files'], 'clean': clean,
+            'coherent_dm': beam['coherent_dm'], 'files': beam['files'], 'inject': beam['inject'], 'clean': clean,
             'dir': os.path.join(output_dir, safe(beam['target']), beam['utc_start'], name),
             'pipeline_id': plan['pipeline_id'], **ids})
 

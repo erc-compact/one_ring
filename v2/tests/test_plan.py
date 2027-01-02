@@ -6,12 +6,15 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.join(HERE, '..', '..')
 sys.path.insert(0, os.path.join(HERE, '..', 'bin'))
 import candidates       # noqa: E402
 import fold             # noqa: E402
 import plan             # noqa: E402
+import recover          # noqa: E402
 
 NSAMPLES = 10000
 
@@ -97,6 +100,59 @@ class Plan(Case):
     def test_fold_can_be_switched_off(self):
         self.assertIsNone(self.plan(fold=False)['jobs'][0]['fold'])
         self.assertIsNone(self.plan({'fold': False})['jobs'][0]['fold'])
+
+
+class Injection(Case):
+    PULSAR = {'ID': 'a', 'P0': 0.01, 'SNR': 20}
+
+    def inject(self, **settings):
+        return self.plan(inject={'pulsars': [self.PULSAR], **settings}, inception=self.dir)
+
+    def test_copies(self):
+        beams = self.inject(copies=2, originals=True)['beams']
+        self.assertEqual([b['dir'].split('/')[-1] for b in beams], ['cfbf00001', 'cfbf00001_inj1', 'cfbf00001_inj2'])
+        self.assertEqual(len({b['beam_id'] for b in beams}), 3)
+        seeds = [b['inject']['plan']['psr_global']['global_seed'] for b in beams[1:]]
+        self.assertNotEqual(*seeds)
+        self.assertEqual(seeds[0], self.inject()['beams'][0]['inject']['plan']['psr_global']['global_seed'])
+
+    def test_mistakes_are_explained(self):
+        self.refuses('inject needs "inception"', inject={'pulsars': [self.PULSAR]})
+        with self.assertRaisesRegex(plan.SettingsError, 'copies must be a whole number'):
+            self.inject(copies='two')
+        self.assertEqual(self.inject(noise=[0, 1])['beams'][0]['inject']['noise'], [0, 1])
+        with self.assertRaisesRegex(plan.SettingsError, 'needs an ID and an SNR'):
+            self.inject(pulsars=[{'ID': 'a'}])
+        with self.assertRaisesRegex(plan.SettingsError, 'set either plan'):
+            self.inject(plan='x.json')
+
+    def test_apparent_values(self):
+        pulsar = {'epoch': 60000, 'f0': 100, 'acc': 20, 'f2': 0, 'dm': 10}
+        frequency, acc, jerk = recover.apparent(pulsar, 60000 + 300 / 86400, 600)
+        self.assertAlmostEqual(frequency, 100 - 20 * 100 / recover.SPEED_OF_LIGHT * 300, places=8)
+        self.assertAlmostEqual(acc, 20, places=2)
+        # Now and then the fitted cubic term of an isolated pulsar is exactly zero, and numpy leaves it out.
+        for i in range(200):
+            self.assertAlmostEqual(recover.apparent({**pulsar, 'acc': 0, 'f0': 2.84320028098702}, 60000 + i / 1000, 300)[2], 0, places=6)
+        # A circular orbit seen at its ascending node (moving away fastest), then a quarter orbit later (farthest).
+        orbit = {**pulsar, 'acc': 0, 'pb': 0.25, 'a1': 1, 't0': 60000, 'omega': 0, 'ecc': 0}
+        rate = 2 * np.pi / (0.25 * 86400)
+        frequency, acc, jerk = recover.apparent(orbit, 60000, 60)
+        self.assertAlmostEqual(frequency, 100 * (1 - rate), places=5)
+        frequency, acc, jerk = recover.apparent(orbit, 60000 + 0.0625, 60)
+        self.assertAlmostEqual(acc, -rate ** 2 * recover.SPEED_OF_LIGHT, delta=0.1)
+
+    def test_matching(self):
+        def cand(period, dm=10.0, snr=10):
+            return {'period': period, 'dm': dm, 'snr': snr, 'acc': 0}
+        found = [cand(0.0101, snr=30), cand(0.01, dm=20, snr=25), cand(0.005, snr=15), cand(0.01, snr=12)]
+        match, harmonic = recover.find(100, 0, 10, found, 600, lambda period: 1)
+        self.assertEqual((match['snr'], harmonic), (15, '2/1'))
+        self.assertIsNone(recover.find(100, 0, 10, found[:2], 600, lambda period: 1))
+        # The orbit of a template bank candidate can be slightly wrong, which shifts its frequency.
+        bank = [{'period': 1 / 100.03, 'snr': 9, 'dm': 10, 'acc': 0, 'pb': 0.1, 'a1': 1}]
+        self.assertEqual(recover.find(100, 0, 10, bank, 600, lambda period: 1)[1], '1/1')
+        self.assertIsNone(recover.find(100, 0, 10, [{**bank[0], 'pb': 0}], 600, lambda period: 1))
 
 
 class Candidates(Case):

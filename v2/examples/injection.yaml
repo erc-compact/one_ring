@@ -1,0 +1,17 @@
+# How well does this search find accelerated and binary pulsars in real data?
+beams: data/*.fil
+inception: /path/to/inception       # github.com/erc-compact/inception; already set for contra
+
+inject:
+  copies: 5                         # five versions of each beam, each with new random numbers
+  common: {duty_cycle: 0.08}        # shared by all pulsars
+  pulsars:
+    - {ID: isolated, P0: {rng: loguniform, low: 0.002, high: 0.5}, DM: 50, SNR: 20}
+    - {ID: accel, P0: 0.004, DM: 50.3, SNR: 20, A0: {rng: uniform, low: -40, high: 40}}
+    - {ID: binary, P0: 0.006, DM: 49.8, SNR: 25, binary_period: 6, M2: 0.2}
+
+dm_plan:
+  - {start: 48, end: 52, step: 0.1}
+
+searches:
+  - {name: acc50, engine: peasoup, segments: [1, 2], acc_start: -50, acc_end: 50}

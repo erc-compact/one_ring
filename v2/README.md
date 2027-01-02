@@ -27,6 +27,7 @@
 
 * One YAML file per search. Every setting is checked before the first job starts, and `one_ring check` shows all jobs without running them.
 * Acceleration ([Johnston & Kulkarni 1991](https://ui.adsabs.harvard.edu/abs/1991ApJ...368..504J/abstract)) and template bank searches ([Knispel 2011](https://ui.adsabs.harvard.edu/abs/2011PhDT.......293K/abstract), [Balakrishnan et al. 2022](https://ui.adsabs.harvard.edu/abs/2022MNRAS.511.1265B/abstract)) with peasoup.
+* Injection of synthetic pulsars with [INCEPTION](https://github.com/erc-compact/inception), and a table of which ones each search found.
 * Folding with PulsarX, and scoring with PICS ([Zhu et al. 2014](https://arxiv.org/abs/1309.0776)) and v1's post-folding heuristics.
 * Runs with or without the One Ring database.
 * All search tools run in containers.
@@ -65,7 +66,7 @@ Use `-profile contra` on the Contra cluster. The [Setup Guide](SETUP.md) goes th
 ## Architecture Overview
 
 ```plaintext
-beams -> clean -> search -> fold -> score
+beams -> (inject) -> clean -> search -> fold -> score
 ```
 
 `plan` reads your YAML file and the headers of the filterbanks, checks everything, and writes the full list of beams and jobs to `plan.json`. Nextflow then runs the jobs. Steps in brackets only run when you ask for them.
@@ -101,6 +102,7 @@ With `database: true`, each task also writes a JSON event through the [`nf-live-
 ```plaintext
 results/
 ├── plan.json                          # Every beam and job, with all settings filled in
+├── injections_found.csv               # With inject: which synthetic pulsars each search found
 └── <target>/<start time>/<beam>/
     ├── search/<search>_<segment>/dm_<start>_<end>/
     │   └── candidates.xml             # What the search found
@@ -124,6 +126,8 @@ v2/
 ├── bin/                # Python scripts that run inside the containers
 ├── conf/               # One config per cluster or machine (e.g. contra.config)
 ├── examples/           # YAML files to start from
+├── database/           # Database changes that v2 needs
+├── docker/             # Images to build yourself
 └── tests/              # Unit tests and a test database
 ```
 
