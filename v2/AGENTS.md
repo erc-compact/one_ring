@@ -64,6 +64,8 @@ database, then `tests/watchdog_without_kafka.py`.
   matching order.
 - **Resume:** inputs must be the same, and in the same order, in every run. Sort anything collected from several jobs.
 - **Empty results:** a search or fold that finds nothing is a success and must be recorded as one.
+- **Users in Docker:** the containers run as the person who started the run, who is not in the image's list of users. `conf/docker.config`
+  adds them, because PRESTO crashes without it. Test as a normal user: as root, nothing of this shows.
 
 ## Add an engine
 
