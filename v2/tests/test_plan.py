@@ -58,6 +58,13 @@ class Plan(Case):
         self.assertEqual(ids[0], ids[1])
         self.assertNotEqual(ids[0], ids[2])
 
+    def test_template_banks_are_folded_with_the_exact_orbit(self):
+        bank = f'{self.dir}/bank.txt'
+        open(bank, 'w').close()
+        images = [self.plan(search)['jobs'][0]['fold']['image']
+                  for search in ({}, {'acc_start': None, 'acc_end': None, 'keplerian_template_bank': bank})]
+        self.assertEqual(images, ['pulsarx', 'pulsarx_bank'])
+
     def test_exact_segment(self):
         job = self.plan({'segments': [{'name': 'end', 'start_sample': 9000, 'nsamples': 5000}]})['jobs'][0]
         self.assertEqual(job['search']['nsamples'], 1000)

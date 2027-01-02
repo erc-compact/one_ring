@@ -114,7 +114,7 @@ searches:
   - {name: bank, engine: peasoup, keplerian_template_bank: /path/to/template_bank.txt}
 ```
 
-**Important**: Fold these candidates with the PulsarX development image (`wintervolcano/pulsarx:dev`). On Contra, add `images: {pulsarx: /b/u/vishnu/SINGULARITY_IMAGES/pulsarx_dev.sif}`. Older images only approximate the orbit, and you can lose tight binaries.
+v2 folds these candidates with a newer PulsarX image, because the usual one only approximates the orbit and smears tight binaries. To choose another one, set `images: {pulsarx_bank: /path/to/pulsarx.sif}`.
 
 ---
 
