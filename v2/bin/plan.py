@@ -476,12 +476,14 @@ def make_job(beam, data, row, search, segment, start, length, run, find, repo_di
             fold['pics_models'] = find(fold['pics_models'])
             if not any(name.endswith('.pkl') for name in os.listdir(fold['pics_models'])):
                 raise SettingsError(f"fold: no .pkl model files in pics_models, {fold['pics_models']}")
+        # The usual PulsarX image only approximates an orbit, which smears the folds of a template bank.
+        fold['image'] = 'pulsarx_bank' if search.get('keplerian_template_bank') else 'pulsarx'
         fold['program_id'] = book.program('pulsarx', {
             'nsubband': fold['nsubband'], 'subint_length': fold['subint_length'], 'clfd_q_value': fold['clfd_q_value'],
             'rfi_filter': fold['rfi_filter'], 'extra_args': fold['extra_args'], 'folding_algorithm': fold['algorithm'],
             'custom_nbin_plan': fold['nbin_plan'], 'template_file': os.path.basename(fold['template']),
             'template_path': os.path.dirname(fold['template']), 'start_frac': round(start / data['nsamples'], 8),
-            'end_frac': round(min(1, (start + length) / data['nsamples']), 8)}, 'pulsarx')
+            'end_frac': round(min(1, (start + length) / data['nsamples']), 8)}, fold['image'])
         job['fold'] = fold
     return job
 

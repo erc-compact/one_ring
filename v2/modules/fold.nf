@@ -2,7 +2,7 @@
 process fold {
     tag "${job.key}"
     label 'fold'
-    container { params.images.pulsarx }
+    container { params.images[job.fold.image] }
     publishDir { job.fold_dir }, mode: 'copy', pattern: '*.{png,cands,csv}'
     publishDir { job.fold_dir }, mode: 'copy', pattern: '*.ar', enabled: params.keep_archives
 

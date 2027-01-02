@@ -37,7 +37,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 | `database`, `database_env` | `false` | Record the run in the database, with the login in this file |
 | `project`, `pipeline_name` | `COMPACT`, `one_ring_v2` | Names used in the database |
 | `keep_filterbank`, `keep_archives` | `false` | Also copy the cleaned filterbanks, or the `.ar` files, to the results |
-| `images` | from the profile | Use another container image, for example `images: {pulsarx: /path/to/pulsarx.sif}` |
+| `images` | from the profile | Use another container image, for example `images: {pulsarx: /path/to/pulsarx.sif}`. Template bank candidates are folded with `pulsarx_bank` instead |
 | `mounts` | none | Extra directories the containers must see (Docker only). The directory you start from is always visible. Docker can't mount a directory with a colon in its path |
 
 ### clean
