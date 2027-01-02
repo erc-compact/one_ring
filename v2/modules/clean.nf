@@ -3,7 +3,6 @@ process clean {
     tag "${beam.key}"
     label 'clean'
     container { params.images.pulsarx }
-    publishDir { "${beam.dir}/filterbank" }, mode: 'copy', enabled: params.keep_filterbank
 
     input:
     tuple val(beam), path(files, stageAs: 'input/*')
@@ -14,17 +13,21 @@ process clean {
 
     script:
     def c = beam.clean
+    // Kept filterbanks go straight to the results, so that they are not stored twice. Docker cannot mount the
+    // directory of the beam, because its start time has colons.
+    def place = params.keep_filterbank ? "${file(params.output_dir).toAbsolutePath()}/filterbanks" : "."
     """
+    mkdir -p '${place}'
     filtool -t ${task.cpus} --nbits ${c.nbits} --mean ${c.mean} --std ${c.std} \\
             --td ${c.time_decimation_factor} --fd ${c.freq_decimation_factor} \\
             --telescope ${c.telescope} ${c.rfi_filter ? "-z ${c.rfi_filter}" : ''} ${c.extra_args ?: ''} \\
-            -s '${beam.target}' -o ${beam.key} -f \$(ls -v input/*)
-    mv ${beam.key}_01.fil ${beam.key}.fil
+            -s '${beam.target}' -o '${place}/${beam.key}' -f \$(ls -v input/*)
+    mv '${place}/${beam.key}_01.fil' '${place}/${beam.key}.fil'
+    [ '${place}' = . ] || ln -sf '${place}/${beam.key}.fil' .
 
     eval "\$(sigproc_header.py ${beam.key}.fil)"
     output_dp=${beam.key}.fil
     output_dp_id=\$(uuidgen)
-    publish_dir='${params.keep_filterbank ? "${beam.dir}/filterbank" : ''}'
-    publish_dir=\${publish_dir:-\$PWD}
+    publish_dir=\$(cd '${place}' && pwd)
     """
 }

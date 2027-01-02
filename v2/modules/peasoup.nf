@@ -26,7 +26,7 @@ process peasoup {
     ].findAll { option, value -> value != null }.collect { option, value -> "${option} ${value}" }.join(' ')
     """
     printf '%s\\n' ${s.dms.join(' ')} > dm_list.txt
-    peasoup -p -t 1 -i ${fil} --cdm ${job.coherent_dm} ${options} ${s.extra_args ?: ''} \\
+    peasoup -p -t ${s.ngpus} -i ${fil} --cdm ${job.coherent_dm} ${options} ${s.extra_args ?: ''} \\
             --dm_file dm_list.txt -o peasoup_output/
     count=\$(candidates.py tag peasoup_output/overview.xml candidates.xml)
 

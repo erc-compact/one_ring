@@ -1,0 +1,64 @@
+# COMPACT's template bank search for tight binaries, with the settings that v1 used for M80 in October 2026 (UHF).
+# For a new search, copy this file and change the parts marked CHANGE. Then look at the jobs before you run them:
+#     v2/one_ring check my_search.yaml -profile contra
+
+beams: my_beams.csv               # CHANGE. v1's input CSV works as it is
+output_dir: /b/p/my_bank_search   # CHANGE
+database: true
+database_env: my_cluster.env      # CHANGE. DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_NAME
+project: COMPACT
+telescope: meerkat
+
+# The peasoup that COMPACT uses for template banks. v2 picks the right PulsarX for these folds by itself.
+images: {peasoup: /b/u/jjiang/singularity_images/peasoup_78cb72b.sif}
+
+clean:
+  time_decimation_factor: 32      # CHANGE if the raw data are not sampled every 7.5 us or so
+  rfi_filter: kadaneF 8 4 zdot
+
+# CHANGE. The subband DMs in the CSV. Each line is a job for every part of the bank, so short lines give short jobs.
+# v2 searches the end value too, so it is one step below v1's.
+dm_plan:
+  - {coherent_dm: 66.0, start: 65.75, end: 65.80, step: 0.05}
+  - {coherent_dm: 66.0, start: 65.85, end: 65.90, step: 0.05}
+  - {coherent_dm: 66.0, start: 65.95, end: 66.00, step: 0.05}
+  - {coherent_dm: 66.0, start: 66.05, end: 66.10, step: 0.05}
+  - {coherent_dm: 66.0, start: 66.15, end: 66.20, step: 0.05}
+  - {coherent_dm: 66.5, start: 66.25, end: 66.30, step: 0.05}
+  - {coherent_dm: 66.5, start: 66.35, end: 66.40, step: 0.05}
+  - {coherent_dm: 66.5, start: 66.45, end: 66.50, step: 0.05}
+  - {coherent_dm: 66.5, start: 66.55, end: 66.60, step: 0.05}
+  - {coherent_dm: 66.5, start: 66.65, end: 66.70, step: 0.05}
+  - {coherent_dm: 67.0, start: 66.75, end: 66.80, step: 0.05}
+  - {coherent_dm: 67.0, start: 66.85, end: 66.90, step: 0.05}
+  - {coherent_dm: 67.0, start: 66.95, end: 67.00, step: 0.05}
+  - {coherent_dm: 67.0, start: 67.05, end: 67.10, step: 0.05}
+  - {coherent_dm: 67.0, start: 67.15, end: 67.20, step: 0.05}
+  - {coherent_dm: 67.5, start: 67.25, end: 67.30, step: 0.05}
+  - {coherent_dm: 67.5, start: 67.35, end: 67.40, step: 0.05}
+  - {coherent_dm: 67.5, start: 67.45, end: 67.50, step: 0.05}
+  - {coherent_dm: 67.5, start: 67.55, end: 67.60, step: 0.05}
+  - {coherent_dm: 67.5, start: 67.65, end: 67.70, step: 0.05}
+
+searches:
+  - name: bank
+    engine: peasoup
+    # CHANGE. A pattern such as this one searches every part of the bank as a job of its own.
+    keplerian_template_bank: /bscratch/users/compact/template_bank/one_ring/include/template_bank/compact_120min_m80_template_bank_peasoup_format_ck*.txt
+    segments: [{name: 120m, start_sample: 0, nsamples: 26214400}]      # CHANGE to the length that the bank is made for
+    fft_size: 26214400
+    dm_pulse_width: 64
+    nharmonics: 5
+    min_snr: 8.0
+    total_cands_limit: 5000       # for each beam, DM line and part of the bank
+    extra_args: --no_deredden
+
+# A candidate is folded if either line accepts it. Each limit is for one beam, DM line and part of the bank.
+fold:
+  max_candidates: 10000           # the sum of the limits below, so that only those count
+  select:
+    - {snr: [9, 10000], max_candidates: 5000}
+    - {period: [0.002, 10], snr: [6, 9], max_candidates: 5000}
+  avoid: /bscratch/users/compact/template_bank/one_ring/include/avoid_lists/avoid_spin_period_list_M80.csv      # CHANGE
+  pics: true
+  pics_models: /bscratch/users/compact/one_ring/include/ml_models

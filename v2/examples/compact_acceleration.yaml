@@ -1,0 +1,54 @@
+# COMPACT's acceleration search, with the settings that v1 used for the M70 and M80 core beams in 2026 (UHF).
+# For a new search, copy this file and change the parts marked CHANGE. Then look at the jobs before you run them:
+#     v2/one_ring check my_search.yaml -profile contra
+
+beams: my_beams.csv               # CHANGE. v1's input CSV works as it is
+output_dir: /b/p/my_search        # CHANGE
+database: true
+database_env: my_cluster.env      # CHANGE. DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_NAME
+project: COMPACT
+telescope: meerkat
+
+clean:
+  time_decimation_factor: 4       # CHANGE if the raw data are not sampled every 7.5 us or so
+  rfi_filter: kadaneF 8 4 zdot    # bad channels go here too, for example: kadaneF 8 4 zdot zap 949.875 954.125
+
+# CHANGE. One line for each subband DM in the CSV. v2 searches the end value too, so it is one step below v1's.
+dm_plan:
+  - {coherent_dm: 66.0, start: 65.75, end: 66.225, step: 0.025}
+  - {coherent_dm: 66.5, start: 66.25, end: 66.725, step: 0.025}
+  - {coherent_dm: 67.0, start: 66.75, end: 67.225, step: 0.025}
+
+# Shorter segments search higher accelerations. Lengths are in samples after cleaning: at 30 us, 2^27 samples last
+# 67 minutes. The segments follow each other, and the last one moves back to end where the data end.
+searches:
+  - &peasoup                      # the other searches copy these settings and change a few
+    name: full
+    engine: peasoup
+    segments: [1]
+    acc_start: -50
+    acc_end: 50
+    accel_tol: 1.11
+    acc_pulse_width: 64
+    dm_pulse_width: 64
+    nharmonics: 5
+    min_snr: 6.0
+    total_cands_limit: 1250       # for each beam, DM line and segment
+  - {<<: *peasoup, name: 60m, segments: [{nsamples: 134217728}], acc_start: -150, acc_end: 150}
+  - {<<: *peasoup, name: 30m, segments: [{nsamples: 67108864}], acc_start: -360, acc_end: 360}
+  - {<<: *peasoup, name: 15m, segments: [{nsamples: 33554432}], acc_start: -900, acc_end: 900}
+
+# A candidate is folded if any line accepts it. Each limit is for one beam, DM line and segment.
+fold:
+  max_candidates: 10000           # the sum of the limits below, so that only those count
+  select:
+    - {period: [0.0001, 10],   snr: [9, 10000], acc: [-1000, 1000], max_candidates: 2500}
+    - {period: [0.003, 10],    snr: [8, 9],     acc: [-1000, 1000], max_candidates: 2500}
+    - {period: [0.002, 0.003], snr: [8, 9],     acc: [-10, 10],     max_candidates: 2500}
+    - {period: [0.0001, 0.002], snr: [0, 9],    acc: [-2, 2], nh: [2, 5], max_candidates: 2500}
+  pics: true
+  pics_models: /bscratch/users/compact/one_ring/include/ml_models
+
+# The wide M70 tiling of December 2026 (309 beams) differed in this:
+#   clean: time_decimation_factor 1          searches: only full, acc -10 to 10, total_cands_limit 8000
+#   fold:  nbin_plan: -b 32 --nbinplan 0.002 64 0.004 128 0.008 256

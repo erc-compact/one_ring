@@ -19,8 +19,11 @@ dm_plan:
 fold:
   max_candidates: 100
   select:                         # a candidate is folded if any line accepts it
-    - {period: [0.0007, 0.02], snr: [8.0, 10000]}
+    - {period: [0.0007, 0.02], snr: [8.0, 10000], max_candidates: 80}
     - {period: [0.02, 10.0],   snr: [9.5, 10000]}
+
+  # avoid: known_pulsars.csv      # period_ms,period_tolerance_ms,dm,dm_tolerance
+  # remove_duplicates: true       # fold a signal found at many DMs only once
 
 searches:
   - name: acc
@@ -34,7 +37,8 @@ searches:
 
   - name: wide
     engine: peasoup
-    segments: [8]
+    segments:                     # pieces of 2^22 samples that overlap by half
+      - {nsamples: 4194304, overlap: 0.5}
     acc_start: -500
     acc_end: 500
     fold: {max_candidates: 30}

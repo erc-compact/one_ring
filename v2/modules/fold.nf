@@ -12,6 +12,7 @@ process fold {
     output:
     // All optional: the selection can leave no candidate to fold.
     tuple val(job), path('*.ar'), path('*.png'), path('search_fold_merged.csv'), emit: folds, optional: true
+    tuple val(job), path('*.cands'), emit: described, optional: true
     tuple env(output_dp), env(output_dp_id), env(publish_dir), env(fold_candidate_id), env(search_fold_merged), emit: record, optional: true
     path '*.{cands,csv}', emit: tables
 

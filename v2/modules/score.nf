@@ -33,7 +33,7 @@ process pics {
     tuple val(job), path(archives), path(pngs), path(table)
 
     output:
-    tuple val(job), path('search_fold_pics_merged.csv')
+    tuple val(job), path('search_fold_pics_merged.csv'), emit: scores
     tuple env(output_dp), env(output_dp_id), env(publish_dir), emit: record
 
     script:

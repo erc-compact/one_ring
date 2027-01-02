@@ -98,12 +98,15 @@ You can list as many as you like, and each needs its own `name`.
 
 ### Segments
 
-Shorter segments are more sensitive to tight binaries. There are two ways to choose them:
+Shorter segments are more sensitive to tight binaries. There are three ways to choose them:
 
 ```yaml
 segments: [1, 2, 4]                                              # the full length, both halves and all quarters
+segments: [{nsamples: 8388608, overlap: 0.5}]                    # pieces of 2^23 samples that overlap by half
 segments: [{name: start, start_sample: 0, nsamples: 1000000}]    # one exact piece
 ```
+
+With `{nsamples, overlap}`, the last piece moves back to end where the data end, so it is never shorter than the others.
 
 **Important**: samples are counted after cleaning. If you set `time_decimation_factor: 4`, one sample is four times longer than in the raw data.
 
@@ -113,6 +116,8 @@ segments: [{name: start, start_sample: 0, nsamples: 1000000}]    # one exact pie
 searches:
   - {name: bank, engine: peasoup, keplerian_template_bank: /path/to/template_bank.txt}
 ```
+
+If your bank is split in several files, give a pattern such as `bank_ck*.txt`. Each file is then searched as its own job.
 
 v2 folds these candidates with a newer PulsarX image, because the usual one only approximates the orbit and smears tight binaries. To choose another one, set `images: {pulsarx_bank: /path/to/pulsarx.sif}`.
 
@@ -126,11 +131,20 @@ Without any settings, v2 folds the 100 strongest candidates of each job that are
 fold:
   max_candidates: 100
   select:
-    - {period: [0.0007, 0.02], snr: [8.0, 10000]}
+    - {period: [0.0007, 0.02], snr: [8.0, 10000], max_candidates: 80}
     - {period: [0.02, 10.0], snr: [9.5, 10000]}
 ```
 
 As in v1, folding uses the **union** of all lines and folds each candidate once. `max_candidates` keeps the strongest ones.
+
+To avoid folding RFI or bright known pulsars, define a CSV file, in the same format as v1's, and add `avoid: known_pulsars.csv`:
+
+```csv
+period_ms,period_tolerance_ms,dm,dm_tolerance,comment
+4.99058,0.01,52.1346,0.5,PulsarA
+```
+
+This only covers the periods in the file. A detection at a multiple of one is still folded, unless you list that period too.
 
 To score the folds with PICS, download the trained models (`.pkl` files) from the assets of the [v1.0 release](https://github.com/erc-compact/one_ring/releases/tag/v1.0), and point to their directory:
 
@@ -200,7 +214,11 @@ v2 adds the target, pointing, beams and filterbanks to the database if they are 
 one_ring check my_search.yaml -profile contra
 ```
 
-This lists every search, with its segments, number of jobs and DM trials. If a setting is wrong, it tells you which one. When it looks right:
+This lists every search, with its segments, number of jobs and DM trials. If a setting is wrong, it tells you which one. It also lists filterbanks whose header can't be read.
+
+**Important**: A damaged file can have a good header and zeros further on. `check` does not see that, and cleaning gives no warning. On Contra, compare your files with `/b/611MissingFiles.txt`, `/b/705MissingFiles.txt` and `/b/713MissingFiles.txt` first.
+
+When it looks right:
 
 ```bash
 one_ring run my_search.yaml -profile contra
@@ -215,6 +233,8 @@ one_ring run my_search.yaml -profile contra -resume
 ```
 
 You can add any other Nextflow option too, for example `-w /your/workdir`.
+
+On Contra, you can start this on any node. v2 sends the jobs to the HTCondor scheduler on `csched`.
 
 ---
 
@@ -235,4 +255,10 @@ You can start it during the search or afterwards.
 
 The fold plots and tables are in `<output_dir>/<target>/<start time>/<beam>/fold`. See [Results](README.md#results) for the whole layout.
 
+To view all folds in CandyJar, add the `apsuse.meta` file of your observation before you run the search:
 
+```yaml
+candyjar: /path/to/apsuse.meta
+```
+
+This writes `candyjar.tar.gz`, with all plots and PICS scores.

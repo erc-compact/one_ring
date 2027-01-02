@@ -14,6 +14,17 @@ from datetime import datetime
 # Programs with a table of their own, from v1. All others share the table 'program'.
 OWN_TABLE = ('filtool', 'peasoup', 'pulsarx')
 
+# What the header of a template bank file calls each property -> its column in the database.
+BANK_COLUMNS = {
+    'TEMPLATE BANK TECHNIQUE': 'technique', 'TOBS (h)': 'tobs_hr', 'COVERAGE': 'coverage', 'MISMATCH': 'mismatch',
+    'SPIN PERIOD (ms)': 'spin_period_max_ms', 'PORB MIN (h)': 'pb_min_hr', 'PORB MAX (h)': 'pb_max_hr',
+    'MIN PULSAR MASS (Msun)': 'pulsar_mass_min', 'MAX COMPANION MASS (Msun)': 'companion_mass_max',
+    'INCLINATION ANGLE FRACTION': 'inclination_angle_fraction', 'ORBITAL PHASE MIN (rad)': 'orb_phase_min',
+    'ORBITAL PHASE MAX (rad)': 'orb_phase_max', 'MIN LONGITUDE OF PERIASTRON (rad)': 'long_periastron_min',
+    'MAX LONGITUDE OF PERIASTRON (rad)': 'long_periastron_max', 'MIN ECCENTRICITY': 'ecc_min', 'MAX ECCENTRICITY': 'ecc_max',
+    'NTEMPLATES': 'total_templates',
+}
+
 
 class RecordsError(Exception):
     pass
@@ -66,6 +77,7 @@ class Database:
         self.tables.reflect(bind=self.engine)
         self.run = run
         self.images = {}
+        self.checksums = {}
         self.project_id = self._row('project', {'name': run['project']})
         self.telescope_id = self._row('telescope', {'name': run['telescope']})
         self.hardware_id = self._row('hardware', {'name': run['hardware']})
@@ -88,17 +100,34 @@ class Database:
             result = connection.execute(self.sql.insert(self.tables.tables[table]).values(values))
             return new_id or result.inserted_primary_key[0]
 
+    def _checksum(self, path):
+        if path not in self.checksums:
+            checksum = hashlib.sha256()
+            with open(path, 'rb') as f:
+                while block := f.read(1 << 24):
+                    checksum.update(block)
+            self.checksums[path] = checksum.hexdigest()
+        return self.checksums[path]
+
+    def _template_bank(self, path):
+        """Record an orbital template bank, described by the '# NAME: value' lines at its top, and return its id."""
+        described = {}
+        with open(path) as f:
+            for line in f:
+                if not line.startswith('#'):
+                    break
+                name, colon, value = line[1:].partition(':')
+                if colon and name.strip() in BANK_COLUMNS:
+                    described[BANK_COLUMNS[name.strip()]] = value.strip()
+        return self._row('keplerian_template_bank', {
+            'filename': os.path.basename(path), 'filepath': os.path.dirname(path), 'filehash': self._checksum(path)},
+            {**described, 'argument_hash': fingerprint(described)})
+
     def _image(self, name):
         """Describe a container image. A .sif file is identified by its own checksum."""
         if name not in self.images:
             path = self.run['images'][name]
-            digest = None
-            if os.path.isfile(path):
-                checksum = hashlib.sha256()
-                with open(path, 'rb') as f:
-                    while block := f.read(1 << 24):
-                        checksum.update(block)
-                digest = checksum.hexdigest()
+            digest = self._checksum(path) if os.path.isfile(path) else None
             self.images[name] = {
                 'container_image_name': os.path.basename(path), 'container_image_id': digest or path,
                 'container_image_version': path.rpartition(':')[2] if ':' in path else None,
@@ -124,8 +153,9 @@ class Database:
         extra = dict(settings)
         bank = extra.pop('keplerian_template_bank', None)
         if bank:
-            raise RecordsError('Template bank searches cannot be recorded in the database by v2 yet. '
-                               'Use "database: false", or v1')
+            extra['keplerian_template_bank_id'] = settings['keplerian_template_bank'] = self._template_bank(bank)
+        if extra.get('avoid_folding_file'):
+            extra['avoid_folding_filehash'] = settings['avoid_folding_file'] = self._checksum(extra['avoid_folding_file'])
         return self._row(table, {'argument_hash': fingerprint(settings),
                                  'container_image_id': image['container_image_id']}, {**extra, **image})
 
@@ -159,7 +189,7 @@ class Database:
             beam_id = self._row('beam', {'name': f"{beam['beam_name']}_inj{beam['copy']}", 'pointing_id': pointing,
                                          'beam_type_id': beam_type},
                                 {'ra_str': ra, 'dec_str': dec, 'tsamp': data['tsamp'], 'is_coherent': 1})
-        return {'beam_id': beam_id, 'hardware_id': self.hardware_id, 'dp_ids': ids}
+        return {'beam_id': beam_id, 'pointing_id': pointing, 'hardware_id': self.hardware_id, 'dp_ids': ids}
 
     def finish(self, output_dir, searches, find):
         """Register the scoring methods and save the lookup tables that the watchdog reads."""
@@ -169,6 +199,10 @@ class Database:
                                'gamma': 'DM error / DM_fold', 'delta': 'Distance of P and Pdot from the fold, in sigma'}.items():
                 self._row('candidate_filter', {'name': name}, {'type': 'post_folding_heuristics', 'description': text,
                                                                **self._image('pulsarx')})
+        if any(f['remove_duplicates'] for f in folds):
+            self._row('candidate_filter', {'name': 'candy_picker'}, {
+                'type': 'candy_picker', 'description': 'Removes similar search candidates based on period and dm tolerance',
+                **self._image('pulsarx')})
         for models in {f['pics_models'] for f in folds if f['pics']}:
             for model in sorted(os.listdir(find(models))):
                 if model.endswith('.pkl'):

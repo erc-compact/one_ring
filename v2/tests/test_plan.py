@@ -16,6 +16,7 @@ import dedisperse       # noqa: E402
 import fold             # noqa: E402
 import plan             # noqa: E402
 import presto_search    # noqa: E402
+import pick             # noqa: E402
 import recover          # noqa: E402
 
 NSAMPLES = 10000
@@ -40,6 +41,12 @@ class Case(unittest.TestCase):
 
 
 class Plan(Case):
+    def test_damaged_files(self):
+        for name in ('zeros', 'empty'):
+            with open(f'{self.dir}/{name}.fil', 'wb') as f:
+                f.write(bytes(1000) if name == 'zeros' else b'')
+        self.refuses(r'2 of 3 files cannot be read(.|\n)*empty.fil(.|\n)*zeros.fil')
+
     def test_jobs(self):
         result = self.plan({'segments': [1, 2]})
         self.assertEqual([j['segment'] for j in result['jobs']], ['full', '1of2', '2of2'])
@@ -48,6 +55,15 @@ class Plan(Case):
         self.assertEqual(result['jobs'][0]['search']['dms'], [9, 9.5, 10])
         self.assertEqual(result['jobs'][0]['search']['fft_size'], 16384)
         self.assertEqual(len({j['key'] for j in result['jobs']}), 3)
+
+    def test_a_bank_in_parts_gives_one_search_each(self):
+        for part in ('ck001', 'ck000'):
+            open(f'{self.dir}/bank_{part}.txt', 'w').close()
+        bank = {'acc_start': None, 'acc_end': None, 'keplerian_template_bank': 'bank_ck*.txt'}
+        jobs = self.plan(bank)['jobs']
+        self.assertEqual([(j['search']['name'], os.path.basename(j['search']['keplerian_template_bank'])) for j in jobs],
+                         [('acc_1of2', 'bank_ck000.txt'), ('acc_2of2', 'bank_ck001.txt')])
+        self.refuses('no template bank matches', {**bank, 'keplerian_template_bank': 'nothing*.txt'})
 
     def test_decimation_changes_the_sample_count(self):
         job = self.plan(clean={'time_decimation_factor': 4})['jobs'][0]
@@ -238,6 +254,44 @@ class Riptide(Case):
             self.ranges(tsamp=0.05)
 
 
+class Segments(Case):
+    def test_overlapping_pieces(self):
+        pieces = plan.cut({'nsamples': 400, 'overlap': 0.5}, 1000)
+        self.assertEqual(pieces, [('chunk1of4', 0, 400), ('chunk2of4', 200, 400), ('chunk3of4', 400, 400), ('chunk4of4', 600, 400)])
+        # The last piece moves back so that it is as long as the others.
+        self.assertEqual([p[1:] for p in plan.cut({'nsamples': 400}, 900)], [(0, 400), (400, 400), (500, 400)])
+        self.assertEqual([p[1:] for p in plan.cut({'nsamples': 5000}, 900)], [(0, 900)])
+        self.assertEqual([p[1:] for p in plan.cut({'nsamples': 300}, 900)], [(0, 300), (300, 300), (600, 300)])
+
+    def test_mistakes_are_explained(self):
+        self.refuses('overlap is a fraction', {'segments': {'nsamples': 100, 'overlap': 50}})
+        self.refuses('same name', {'segments': [2, 2]})
+
+
+class Repeats(Case):
+    def cand(self, period, snr, dm=10, acc=0):
+        return {'period': period, 'snr': snr, 'dm': dm, 'acc': acc}
+
+    def test_strongest_is_kept(self):
+        found = [self.cand(0.005, 30), self.cand(0.0123, 25), self.cand(0.005 + 5e-9, 20, 12), self.cand(0.01, 15), self.cand(0.0050001, 9)]
+        self.assertEqual(pick.hidden(found, 1e-8, 100, 600), {2, 3})
+        self.assertEqual(pick.hidden(found, 1e-8, 1, 600), set())       # one relative alone is kept, as in CandyPicker
+
+    def test_acceleration_is_allowed_for(self):
+        shifted = 1 / (200 - 10 * 200 * 600 / pick.SPEED_OF_LIGHT)
+        found = [self.cand(0.005, 30), self.cand(0.005, 20), self.cand(shifted, 10, acc=-10)]
+        self.assertEqual(pick.hidden(found, 1e-10, 100, 600), {1, 2})
+
+    def test_nothing_found(self):
+        self.assertEqual(pick.hidden([], 1e-8, 100, 600), set())
+
+    def test_settings(self):
+        jobs = self.plan({'segments': 2}, fold={'remove_duplicates': True},
+                         dm_plan=[{'start': 0, 'end': 1, 'step': 1}, {'start': 2, 'end': 3, 'step': 1}])['jobs']
+        self.assertEqual([j['group_size'] for j in jobs], [2] * 4)
+        self.assertEqual(len({j['group'] for j in jobs}), 2)
+
+
 class Candidates(Case):
     def test_round_trip(self):
         path = f'{self.dir}/candidates.xml'
@@ -254,8 +308,21 @@ class Candidates(Case):
         self.assertEqual([c['snr'] for c in fold.select(found, settings)], [20, 12, 9])
         settings['select'] = [{'period': [0, 0.01], 'snr': [8, 100]}, {'period': [0.01, 9], 'snr': [10, 100]}]
         self.assertEqual([c['snr'] for c in fold.select(found, settings)], [20, 12, 8.2])
+        settings['select'][0]['max_candidates'] = 1
+        self.assertEqual([c['snr'] for c in fold.select(found, settings)], [20, 12])
         settings['max_candidates'] = 1
         self.assertEqual(len(fold.select(found, settings)), 1)
+
+    def test_periods_to_avoid(self):
+        path = f'{self.dir}/avoid.csv'
+        with open(path, 'w') as f:
+            f.write('period_ms,period_tolerance_ms,dm,dm_tolerance,comment\n4.4375932434,0.01,71.1265,5,M70B\n')
+        found = [{'period': p, 'dm': dm} for p, dm in ((0.00444, 71), (0.00444, 60), (0.0046, 71))]
+        self.assertEqual([len(part) for part in fold.avoid(found, path)], [2, 1])
+        self.assertEqual(self.plan(fold={'avoid': path})['jobs'][0]['fold']['avoid'], os.path.realpath(path))
+        with open(path, 'w') as f:
+            f.write('period_ms,dm\n4,71\n')
+        self.refuses('line 2: expected numbers', fold={'avoid': path})
 
 
 if __name__ == '__main__':

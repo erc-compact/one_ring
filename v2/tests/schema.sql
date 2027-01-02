@@ -25,10 +25,15 @@ CREATE TABLE peasoup (id INT AUTO_INCREMENT PRIMARY KEY, start_sample BIGINT, ns
     extra_args TEXT, argument_hash VARCHAR(255), container_image_name VARCHAR(255), container_image_version VARCHAR(255),
     container_type VARCHAR(255), container_image_id VARCHAR(255), keplerian_template_bank_id INT);
 CREATE TABLE pulsarx (id INT AUTO_INCREMENT PRIMARY KEY, nsubband INT, subint_length INT, clfd_q_value DECIMAL(20,10), rfi_filter VARCHAR(255),
-    extra_args TEXT, folding_algorithm VARCHAR(255), custom_nbin_plan VARCHAR(255), template_file VARCHAR(255), template_path VARCHAR(255),
+    extra_args TEXT, folding_algorithm VARCHAR(255), custom_nbin_plan VARCHAR(255), template_file VARCHAR(255), template_path VARCHAR(255), avoid_folding_file TEXT, avoid_folding_filehash CHAR(64),
     pepoch DECIMAL(20,10), start_frac DECIMAL(20,10), end_frac DECIMAL(20,10), nbins_high INT, nbins_low INT, threads INT,
     argument_hash VARCHAR(255), container_image_name VARCHAR(255), container_image_version VARCHAR(255), container_type VARCHAR(255),
     container_image_id VARCHAR(255));
+CREATE TABLE keplerian_template_bank (id INT AUTO_INCREMENT PRIMARY KEY, technique VARCHAR(255), tobs_hr DECIMAL(20,10), coverage DECIMAL(20,10),
+    mismatch DECIMAL(20,10), spin_period_max_ms DECIMAL(20,10), pb_min_hr DECIMAL(20,10), pb_max_hr DECIMAL(20,10), pulsar_mass_min DECIMAL(20,10),
+    companion_mass_max DECIMAL(20,10), inclination_angle_fraction DECIMAL(20,10), orb_phase_min DECIMAL(20,10), orb_phase_max DECIMAL(20,10),
+    long_periastron_min DECIMAL(20,10), long_periastron_max DECIMAL(20,10), ecc_min DECIMAL(20,10), ecc_max DECIMAL(20,10), total_templates BIGINT,
+    filename VARCHAR(255), filepath TEXT, filehash CHAR(64), argument_hash VARCHAR(255));
 CREATE TABLE candidate_filter (id INT AUTO_INCREMENT PRIMARY KEY, type VARCHAR(255), name VARCHAR(255), filename VARCHAR(255), filepath TEXT,
     filehash CHAR(64), description VARCHAR(255), container_image_name VARCHAR(255), container_image_version VARCHAR(255),
     container_type VARCHAR(255), container_image_id VARCHAR(255), extra_args TEXT);

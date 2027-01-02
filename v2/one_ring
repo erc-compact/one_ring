@@ -25,4 +25,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+# Contra's nodes have no scheduler of their own; jobs go to the one on csched.
+[[ " ${options[*]} " == *" contra "* ]] && export _CONDOR_SCHEDD_HOST="${_CONDOR_SCHEDD_HOST:-csched.compact.mpifr-bonn.mpg.de}"
+
 exec nextflow "${configs[@]}" run "$HERE/main.nf" -params-file "$search" "${options[@]}"

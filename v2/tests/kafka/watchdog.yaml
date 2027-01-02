@@ -1,0 +1,22 @@
+# Run from the top of the repository:  python v2/bin/database_watchdog.py my_copy_of_this.yaml
+directory: ""      # <output_dir>/database_events of the run
+file_type_lookup_table: ""             # <output_dir>/database_events/file_type.csv
+candidate_filter_lookup_table: ""      # <output_dir>/database_events/candidate_filter.csv
+remote_workdir: ""
+bootstrap_servers: localhost:19092
+schema_registry_url: http://localhost:18081
+processing_topic: processing
+processing_schema_file: v2/database/Processing.avsc
+dp_input_topic: processing_dp_inputs
+dp_input_schema_file: include/avro_schema/ProcessingDpInputs.avsc
+dp_output_topic: data_product
+dp_output_schema_file: include/avro_schema/DataProduct.avsc
+search_cand_topic: search_candidate
+search_cand_schema_file: include/avro_schema/SearchCandidate.avsc
+fold_cand_topic: fold_candidate
+fold_cand_schema_file: include/avro_schema/FoldCandidate.avsc
+candidate_tracker_topic: candidate_tracker
+candidate_tracker_schema_file: include/avro_schema/CandidateTracker.avsc
+read_existing: true
+checkpointing_enabled: true
+checkpoint_file: watchdog_test.checkpoint

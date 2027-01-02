@@ -31,6 +31,7 @@
 * Fast folding searches for slow pulsars with riptide ([Morello et al. 2020](https://arxiv.org/abs/2004.03701)).
 * Injection of synthetic pulsars with [INCEPTION](https://github.com/erc-compact/inception), and a table of which ones each search found.
 * Folding with PulsarX, and scoring with PICS ([Zhu et al. 2014](https://arxiv.org/abs/1309.0776)) and v1's post-folding heuristics.
+* Everything that COMPACT's searches use in v1: candidate picker, periods not to fold, overlapping segments and CandyJar packages.
 * Runs with or without the One Ring database.
 * All search tools run in containers.
 * Safe resume support using `-resume`.
@@ -68,7 +69,7 @@ Use `-profile contra` on the Contra cluster. The [Setup Guide](SETUP.md) goes th
 ## Architecture Overview
 
 ```plaintext
-beams -> (inject) -> clean -> search -> fold -> score
+beams -> (inject) -> clean -> search -> (pick) -> fold -> score -> (candyjar)
 ```
 
 `plan` reads your YAML file and the headers of the filterbanks, checks everything, and writes the full list of beams and jobs to `plan.json`. Nextflow then runs the jobs. Steps in brackets only run when you ask for them.
@@ -104,6 +105,8 @@ With `database: true`, each task also writes a JSON event through the [`nf-live-
 ```plaintext
 results/
 ├── plan.json                          # Every beam and job, with all settings filled in
+├── filterbanks/                       # With keep_filterbank: the cleaned data
+├── candyjar.tar.gz                    # With candyjar: all folds, to view in CandyJar
 ├── injections_found.csv               # With inject: which synthetic pulsars each search found
 └── <target>/<start time>/<beam>/
     ├── search/<search>_<segment>/dm_<start>_<end>/
@@ -141,7 +144,7 @@ v2/
 * Periods are as measured at the telescope. The data are not barycentred.
 * In `candidates.xml`, period, acceleration and jerk refer to `segment_pepoch`. This is the middle of the segment, or for peasoup the middle of its FFT, which is later when `fft_size` is longer than the segment.
 * Template bank candidates are the exception. Their `segment_pepoch` is the start of the segment, and `period` is the pulsar's own period. The orbit is in `pb` (days), `a1` (light seconds), `t0` (MJD) and `omega` (degrees).
-* v2's default settings are lighter than COMPACT's: they keep and fold fewer candidates.
+* v2's default settings are lighter than COMPACT's: they keep and fold fewer candidates. For a COMPACT search, start from `examples/compact_acceleration.yaml` or `examples/compact_template_bank.yaml`, which hold the settings of v1's production searches.
 * To run the unit tests: `python3 -m unittest discover v2/tests`
 * To check every file in `examples/`, without running a search: `v2/tests/check_examples.sh`
 * To search and fold two fake pulsars with PRESTO, riptide and PulsarX: `v2/tests/search_test.sh`. It needs Docker and the riptide image, but no GPU
@@ -151,8 +154,6 @@ v2/
 
 ## To Do
 
-* Add v1's candidate picker and packaging for CandyJar
-* Record template bank searches in the database. For now, run them with `database: false`
 * Add profiles for Hercules, OzSTAR and Ngarrgu
 
 ---

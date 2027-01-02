@@ -8,13 +8,13 @@ setting. This file holds what you need to change the code safely. Keep all four 
 - v2 lives entirely in this directory. Do not change v1, which is everything else in the repository: COMPACT uses it for
   production. v2 does call some v1 files (`scripts/`, `include/fold_templates`, `include/avro_schema`).
 - Never test against COMPACT's production checkout, database, Kafka or watchdog. Use `database: false`, or a test database
-  made from `tests/schema.sql`.
+  made from `tests/schema.sql`, or the private services in `tests/kafka`.
 - `database/upgrade.sql` changes the database. Do not run it on a production database unless its owner asks for that.
 - Submitting to a cluster uses shared time. Try `one_ring check` and a small local run first.
 
 ## Where things are
 
-Steps: plan -> (inject) -> clean -> search -> fold -> score, and recover for injections.
+Steps: plan -> (inject) -> clean -> search -> (pick) -> fold -> score -> (candyjar), and recover for injections.
 
 Engines: peasoup, PRESTO, riptide.
 
@@ -27,7 +27,9 @@ Engines: peasoup, PRESTO, riptide.
 | `bin/dedisperse.py`, `bin/presto_search.py` | Dedisperse with PRESTO, run its searches and convert the results |
 | `bin/riptide_search.py` | Searches the dedispersed time series with riptide |
 | `bin/inject.py`, `bin/recover.py` | Add synthetic pulsars with INCEPTION, and report which were found |
+| `bin/pick.py` | Leaves out repeated detections before folding |
 | `bin/fold.py` | Selects candidates and folds them with PulsarX |
+| `bin/candyjar.py` | Packs the folds for CandyJar |
 | `bin/records.py` | Looks up and creates database rows when a run starts |
 | `bin/database_watchdog.py` | Turns v2's event files into v1's Kafka messages. It subclasses v1's watchdog |
 | `conf/` | One file per place to run: images, resources, scheduler |
@@ -47,7 +49,7 @@ because it needs a GPU: after a change to it, run a short search on a machine th
 
 For a full run, make data with `tests/make_filterbank.py` and run it with `-profile docker`. Then run it again with
 `-resume`: only `plan` should repeat. If you touched anything that goes to the database, run with `database: true` and a test
-database, then `tests/watchdog_without_kafka.py`.
+database, then `tests/watchdog_without_kafka.py`, or `tests/kafka/start.sh` for the whole path.
 
 ## Rules that are easy to break
 
@@ -67,6 +69,8 @@ database, then `tests/watchdog_without_kafka.py`.
   matching order.
 - **Resume:** inputs must be the same, and in the same order, in every run. Sort anything collected from several jobs.
 - **Empty results:** a search or fold that finds nothing is a success and must be recorded as one.
+- **Picker:** `bin/pick.py` must choose exactly what v1's CandyPicker chooses, including that a signal found
+  only twice is kept twice.
 
 ## Add an engine
 

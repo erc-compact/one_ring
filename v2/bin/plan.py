@@ -11,7 +11,10 @@ import json
 import math
 import os
 import re
+import struct
 import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import candidates
 import records
@@ -24,7 +27,7 @@ RUN = {
     'beams': REQUIRED, 'dm_plan': REQUIRED, 'searches': REQUIRED,
     'output_dir': 'results', 'database': False, 'database_env': None, 'project': 'COMPACT', 'pipeline_name': 'one_ring_v2',
     'telescope': 'meerkat', 'inject': None, 'clean': {}, 'fold': {},
-    'keep_filterbank': False, 'keep_archives': False, 'mounts': [],
+    'keep_filterbank': False, 'keep_archives': False, 'candyjar': None, 'mounts': [],
     'images': None, 'hardware': None, 'inception': None,      # set by the profile
     'check': False,                        # set by 'one_ring check'
 }
@@ -35,7 +38,8 @@ CLEAN = {
     'nbits': 8, 'mean': 128, 'std': 6, 'extra_args': None,
 }
 FOLD = {
-    'min_snr': 8.5, 'max_candidates': 100, 'select': [],
+    'min_snr': 8.5, 'max_candidates': 100, 'select': [], 'avoid': None,
+    'remove_duplicates': False, 'period_tolerance': 1e-8, 'dm_tolerance': 100.0,
     'template': 'auto', 'algorithm': 'render', 'nbin_plan': '-b 32 --nbinplan 0.01 64', 'nsubband': 64,
     'subint_length': None, 'clfd_q_value': 2.0, 'rfi_filter': None, 'extra_args': None,
     'heuristics': True, 'pics': False, 'pics_models': None,
@@ -45,7 +49,7 @@ ENGINES = {
     'peasoup': {
         'acc_start': None, 'acc_end': None, 'accel_tol': None, 'acc_pulse_width': None, 'keplerian_template_bank': None,
         'dm_pulse_width': None, 'min_snr': 8.0, 'nharmonics': 4, 'total_cands_limit': 1000, 'min_freq': 0.1,
-        'max_freq': 1100.0, 'ram_limit_gb': 45.0, 'fft_size': None, 'birdie_list': None, 'chan_mask': None,
+        'max_freq': 1100.0, 'ram_limit_gb': 45.0, 'ngpus': 1, 'fft_size': None, 'birdie_list': None, 'chan_mask': None,
         'extra_args': None,
     },
     'presto': {
@@ -67,14 +71,14 @@ KINDS = {
     'hardware': 'text', 'name': 'text', 'engine': 'text', 'mean': 'a number', 'std': 'a number',
     'inject': 'a block of settings', 'inception': 'text', 'pulsars': 'a list', 'noise': 'a list', 'plan': 'text',
     'coherent_dm': 'a number', 'start': 'a number', 'end': 'a number', 'step': 'a number',
-    'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
+    'overlap': 'a number', 'start_sample': 'a whole number', 'nsamples': 'a whole number', 'fft_size': 'a whole number',
     'clean': 'a block of settings', 'fold': 'a block of settings', 'subint_length': 'a number',
     'acc_max': 'a number', 'jerk_max': 'a number', 'zmax': 'a whole number', 'wmax': 'a whole number', 'max_freq': 'a number',
     'period_min': 'a number', 'period_max': 'a number', 'bins_min': 'a whole number', 'bins_max': 'a whole number', 'ranges': 'a list',
     'downsample': 'a whole number', 'min_snr': 'a number', 'nsub': 'a whole number', 'processes': 'a whole number',
     'acc_start': 'a number', 'acc_end': 'a number', 'accel_tol': 'a number', 'acc_pulse_width': 'a number', 'dm_pulse_width': 'a number',
 }
-MAY_BE_ZERO = {'zmax', 'wmax', 'acc_max', 'jerk_max', 'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
+MAY_BE_ZERO = {'zmax', 'wmax', 'acc_max', 'jerk_max', 'seed', 'start', 'end', 'coherent_dm', 'start_sample', 'overlap', 'period_tolerance', 'dm_tolerance', 'min_snr', 'min_freq', 'mean', 'clfd_q_value'}
 MAY_BE_NEGATIVE = {'acc_start', 'acc_end'}
 
 
@@ -101,7 +105,7 @@ def check_value(name, value, default, where):
     by_type = {bool: 'true or false', int: 'a whole number', float: 'a number', list: 'a list', dict: 'a block of settings'}
     kind = KINDS.get(name) or by_type.get(type(default), 'text')
     if not CHECKS[kind](value):
-        hint = '. Write large numbers as 1000000 or 1.0e+6' if 'number' in kind and re.fullmatch(r'[\d.]+[eE]\d+', str(value)) else ''
+        hint = '. Write it like 1.0e-8 or 1.0e+6' if 'number' in kind and re.fullmatch(r'[\d.]+[eE][+-]?\d+', str(value)) else ''
         raise SettingsError(f'{where}: {name} must be {kind}, not {json.dumps(value)}{hint}')
     if 'number' in kind and name not in MAY_BE_NEGATIVE and (value < 0 or (value == 0 and name not in MAY_BE_ZERO)):
         raise SettingsError(f"{where}: {name} must {'not be negative' if name in MAY_BE_ZERO else 'be above 0'}, not {value}")
@@ -126,6 +130,25 @@ def fill(given, allowed, where):
 def safe(text):
     """Make a string usable as a file name."""
     return re.sub(r'[^\w.+-]', '_', str(text)).strip('_')
+
+
+def read_headers(paths):
+    """Return {file: header}. A COMPACT search has tens of thousands of files, so many are read at once."""
+    def read(path):
+        try:
+            return read_header(path)
+        except (ValueError, KeyError, OSError, struct.error) as error:
+            return error
+
+    paths = list(dict.fromkeys(paths))
+    with ThreadPoolExecutor(32) as pool:
+        headers = dict(zip(paths, pool.map(read, paths)))
+    damaged = [path for path, header in headers.items() if not isinstance(header, dict)]
+    if damaged:
+        more = f'\n  and {len(damaged) - 20} more' if len(damaged) > 20 else ''
+        raise SettingsError(f'beams: {len(damaged)} of {len(paths)} files cannot be read as a SIGPROC filterbank:\n  '
+                            + '\n  '.join(damaged[:20]) + more)
+    return headers
 
 
 def list_beams(setting, find):
@@ -155,17 +178,15 @@ def list_beams(setting, find):
             raise SettingsError(f'beams: no file matches {pattern}')
         files += matches
     beams = []
-    for path in files:
-        header = read_header(path)
+    for path, header in read_headers(files).items():
         name = os.path.splitext(os.path.basename(path))[0]
         beams.append({'target': header.get('source_name') or 'unknown', 'beam_name': name, 'filstr': name,
                       'utc_start': mjd_to_utc(header['tstart']), 'files': [path], 'coherent_dm': 0.0})
     return beams
 
 
-def describe(files):
+def describe(headers):
     """Return what the search needs to know about one observation, joining its files in time."""
-    headers = [read_header(path) for path in files]
     first = headers[0]
     low, high = frequency_range(first)
     return {'tsamp': first['tsamp'], 'nsamples': sum(h['nsamples'] for h in headers), 'tstart': first['tstart'],
@@ -180,23 +201,36 @@ def dm_trials(row):
     return [round(row['start'] + i * row['step'], 6) for i in range(count)]
 
 
-def cut(segments, nsamples):
+def cut(segments, nsamples=None):
     """Return the pieces of an observation to search, as (name, first sample, number of samples).
 
-    A number n gives n equal pieces. {name, start_sample, nsamples} gives one exact piece.
+    A number n gives n equal pieces. {name, start_sample, nsamples} gives one exact piece. {nsamples, overlap}
+    gives pieces of one length that cover everything; the last one ends where the data end. With nsamples
+    None, this only checks the settings.
     """
     pieces = []
     for segment in segments if isinstance(segments, list) else [segments]:
-        if isinstance(segment, dict):
+        if isinstance(segment, dict) and 'start_sample' not in segment:
+            chunk = fill(segment, {'name': 'chunk', 'nsamples': REQUIRED, 'overlap': 0.0}, 'segments')
+            if chunk['overlap'] > 0.95:
+                raise SettingsError('segments: overlap is a fraction of the length, from 0 to 0.95')
+            if nsamples:
+                length = min(int(chunk['nsamples']), nsamples)
+                step = max(1, round(length * (1 - chunk['overlap'])))
+                starts = [*range(0, nsamples - length, step), nsamples - length]
+                pieces += [(f"{safe(chunk['name'])}{i}of{len(starts)}", start, length) for i, start in enumerate(starts, 1)]
+        elif isinstance(segment, dict):
             exact = fill(segment, {'name': REQUIRED, 'start_sample': REQUIRED, 'nsamples': REQUIRED}, 'segments')
-            if exact['start_sample'] >= nsamples:
+            if nsamples and exact['start_sample'] >= nsamples:
                 raise SettingsError(f"segments: {exact['name']} starts after the end of the data")
             pieces.append((safe(exact['name']), int(exact['start_sample']), int(exact['nsamples'])))
         elif isinstance(segment, int) and not isinstance(segment, bool) and segment > 0:
-            length = nsamples // segment
+            length = (nsamples or 0) // segment
             pieces += [('full' if segment == 1 else f'{i + 1}of{segment}', i * length, length) for i in range(segment)]
         else:
             raise SettingsError(f'segments: expected a number of pieces or an exact piece, not {segment!r}')
+    if len({name for name, _, _ in pieces}) < len(pieces):
+        raise SettingsError('segments: two pieces have the same name. Give each block its own name')
     return pieces
 
 
@@ -250,6 +284,17 @@ def complete_peasoup(search, find, tsamp):
         raise SettingsError(f"search {search['name']}: min_freq must be below max_freq")
     if not search['fft_size']:
         search['fft_size'] = 2 ** (search['nsamples'] - 1).bit_length()     # next power of two
+
+
+def split_bank(search, find):
+    """Return one search for each part of a template bank, where its file name is a pattern such as bank_ck*.txt."""
+    pattern = str(search.get('keplerian_template_bank') or '')
+    if not glob.has_magic(pattern):
+        return [search]
+    parts = sorted(glob.glob(find(pattern, must_exist=False)))
+    if not parts:
+        raise SettingsError(f"search {search['name']}: no template bank matches {pattern}")
+    return [{**search, 'name': f"{search['name']}_{i}of{len(parts)}", 'keplerian_template_bank': part} for i, part in enumerate(parts, 1)]
 
 
 LIGHT_SPEED = 299792458.0
@@ -362,7 +407,7 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
             allowed = {**FOLD, 'min_snr': FOLD_ABOVE.get(search['engine'], FOLD['min_snr'])}
             search['fold'] = fill({**(run['fold'] or {}), **(search['fold'] or {})}, allowed, f'{where}, fold')
         search['name'] = safe(search['name'])
-        searches.append(search)
+        searches += split_bank(search, find)
     if len({s['name'] for s in searches}) < len(searches):
         raise SettingsError('searches: every search needs its own name')
     dm_plan = [fill(row, {'coherent_dm': None, 'start': REQUIRED, 'end': REQUIRED, 'step': REQUIRED}, 'dm_plan')
@@ -370,7 +415,7 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
     for row in dm_plan:
         dm_trials(row)
     for search in searches:
-        cut(search['segments'], 10 ** 15)
+        cut(search['segments'])
         if search['fold']:
             check_fold(search['fold'], f"searches, {search['name']}, fold")
 
@@ -378,6 +423,8 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
         if not run['database_env']:
             raise SettingsError('database: true needs database_env, a file with DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD and DB_NAME')
         find(run['database_env'])
+    if run['candyjar']:
+        find(run['candyjar'])
     book = records.open_book(run, find)
     plan = {'pipeline_id': book.pipeline(run['pipeline_name'], repo_dir, commit), 'beams': [], 'jobs': []}
     if clean:
@@ -386,8 +433,10 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
         inject['program_id'] = book.program('inception', {
             'plan': injection, 'seed': inject['seed'], 'noise': inject['noise'], 'ephem': inject['ephem']}, 'inception')
 
-    for beam in with_injections(list_beams(run['beams'], find), inject, injection):
-        data = describe(beam['files'])
+    beams = list_beams(run['beams'], find)
+    headers = read_headers(path for beam in beams for path in beam['files'])
+    for beam in with_injections(beams, inject, injection):
+        data = describe([headers[path] for path in beam['files']])
         name = safe(beam.get('filstr') or f"{beam['beam_name']}_cdm{beam['coherent_dm']:g}")
         if beam['inject']:
             if not all(path.endswith('.fil') for path in beam['files']):
@@ -402,6 +451,7 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
         plan['beams'].append({
             'key': key, 'target': safe(beam['target']), 'beam_name': beam['beam_name'], 'utc_start': beam['utc_start'],
             'coherent_dm': beam['coherent_dm'], 'files': beam['files'], 'inject': beam['inject'], 'clean': clean,
+            'copy': f"inj{beam['copy']}" if beam['inject'] else 'original',
             'dir': os.path.join(output_dir, safe(beam['target']), beam['utc_start'], name),
             'pipeline_id': plan['pipeline_id'], **ids})
 
@@ -417,6 +467,10 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
                 for segment, start, length in cut(search['segments'], data['nsamples']):
                     plan['jobs'].append(make_job(plan['beams'][-1], data, row, search, segment, start, length,
                                                  run, find, repo_dir, book))
+    # Duplicates are looked for among all jobs of one beam, search and segment, whatever their DMs.
+    groups = Counter(job['group'] for job in plan['jobs'])
+    for job in plan['jobs']:
+        job['group_size'] = groups[job['group']]
     book.finish(output_dir, searches, find)
     return plan
 
@@ -424,11 +478,26 @@ def make_plan(settings, output_dir, launch_dir, repo_dir, commit=''):
 def check_fold(fold, where):
     for block in fold['select']:
         for field, limits in block.items() if isinstance(block, dict) else [(block, None)]:
+            if field == 'max_candidates':
+                check_value(field, limits, 0, f'{where}, select')
+                continue
             if field not in candidates.FIELDS or not isinstance(limits, list) or len(limits) != 2 or not all(map(is_number, limits)):
                 raise SettingsError(f'{where}: each line of select needs ranges such as {{period: [0.001, 0.02], snr: [8, 1000]}}. '
-                                    f'It can use {", ".join(candidates.FIELDS)}')
+                                    f'It can use max_candidates and {", ".join(candidates.FIELDS)}')
     if fold['pics'] and not fold['pics_models']:
         raise SettingsError(f'{where}: pics needs pics_models, the directory with the trained models')
+
+
+def check_avoid(path):
+    """Check the list of periods not to fold."""
+    columns = ('period_ms', 'period_tolerance_ms', 'dm', 'dm_tolerance')
+    with open(path, newline='') as f:
+        for line, row in enumerate(csv.DictReader(f), 2):
+            row = {(k or '').strip(): v for k, v in row.items()}
+            try:
+                [float(row[column]) for column in columns]
+            except (KeyError, TypeError, ValueError):
+                raise SettingsError(f'fold, avoid: {path}, line {line}: expected numbers in the columns {", ".join(columns)}')
 
 
 def summary(plan):
@@ -458,6 +527,7 @@ def make_job(beam, data, row, search, segment, start, length, run, find, repo_di
     COMPLETE[search['engine']](settings, find, data['tsamp'])
     label = os.path.join(f"{search['name']}_{segment}", f"dm_{row['start']:g}_{row['end']:g}")
     job = {'beam_key': beam['key'], 'key': safe(f"{beam['key']}_{label.replace('/', '_')}"), 'engine': search['engine'],
+           'group': '/'.join([beam['target'], beam['utc_start'], beam['beam_name'], beam['copy'], search['name'], segment]),
            'segment': segment, 'seconds': round(settings['nsamples'] * data['tsamp'], 1), 'search': settings, 'fold': None,
            'search_dir': os.path.join(beam['dir'], 'search', label), 'fold_dir': os.path.join(beam['dir'], 'fold', label)}
     recorded = {k: v for k, v in settings.items() if k not in ('name', 'engine', 'dms')}
@@ -476,9 +546,13 @@ def make_job(beam, data, row, search, segment, start, length, run, find, repo_di
             fold['pics_models'] = find(fold['pics_models'])
             if not any(name.endswith('.pkl') for name in os.listdir(fold['pics_models'])):
                 raise SettingsError(f"fold: no .pkl model files in pics_models, {fold['pics_models']}")
+        if fold['avoid']:
+            fold['avoid'] = find(fold['avoid'])
+            check_avoid(fold['avoid'])
         # The usual PulsarX image only approximates an orbit, which smears the folds of a template bank.
         fold['image'] = 'pulsarx_bank' if search.get('keplerian_template_bank') else 'pulsarx'
         fold['program_id'] = book.program('pulsarx', {
+            **({'avoid_folding_file': fold['avoid']} if fold['avoid'] else {}),
             'nsubband': fold['nsubband'], 'subint_length': fold['subint_length'], 'clfd_q_value': fold['clfd_q_value'],
             'rfi_filter': fold['rfi_filter'], 'extra_args': fold['extra_args'], 'folding_algorithm': fold['algorithm'],
             'custom_nbin_plan': fold['nbin_plan'], 'template_file': os.path.basename(fold['template']),

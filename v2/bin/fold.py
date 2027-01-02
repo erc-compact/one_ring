@@ -13,21 +13,42 @@ import sys
 import candidates as candidate_file
 
 SPEED_OF_LIGHT = 299792458.0
+AVOID_COLUMNS = ('period_ms', 'period_tolerance_ms', 'dm', 'dm_tolerance')
 
 
 def select(candidates, settings):
     """Return the candidates to fold, strongest first.
 
     Each block in 'select' is a set of ranges that must all hold; a candidate is kept if any block
-    accepts it. 'max_candidates' limits the total.
+    accepts it. 'max_candidates' limits each block, where given, and then the total.
     """
     def accepted(candidate, block):
-        return all(low <= candidate[field] <= high for field, (low, high) in block.items())
+        return all(limits[0] <= candidate[field] <= limits[1] for field, limits in block.items() if field != 'max_candidates')
 
     blocks = settings['select'] or [{'snr': [settings['min_snr'], float('inf')]}]
-    chosen = [c for c in candidates if any(accepted(c, block) for block in blocks)]
-    chosen.sort(key=lambda c: -c['snr'])
-    return chosen[:settings['max_candidates']]
+    ranked = sorted(candidates, key=lambda c: -c['snr'])
+    chosen = set()
+    for block in blocks:
+        chosen.update([i for i, c in enumerate(ranked) if accepted(c, block)][:block.get('max_candidates')])
+    return [ranked[i] for i in sorted(chosen)][:settings['max_candidates']]
+
+
+def avoid(candidates, path):
+    """Split candidates into those to fold and those within the period and DM windows of a list, as in v1."""
+    with open(path, newline='') as f:
+        windows = [{k.strip(): float(v) for k, v in row.items() if k.strip() in AVOID_COLUMNS} for row in csv.DictReader(f)]
+
+    def known(c):
+        return any(abs(1000 * c['period'] - w['period_ms']) <= w['period_tolerance_ms'] and abs(c['dm'] - w['dm']) <= w['dm_tolerance']
+                   for w in windows)
+    return [c for c in candidates if not known(c)], [c for c in candidates if known(c)]
+
+
+def write_table(path, columns, rows):
+    with open(path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def write_candfile(path, chosen):
@@ -61,14 +82,16 @@ def main():
     with open(args.settings) as f:
         settings = json.load(f)
     header, search, segment, candidates = candidate_file.read(args.candidates)
+    columns = [*candidate_file.FIELDS, 'cand_id_in_file', candidate_file.UUID]
+    if settings['avoid']:
+        candidates, avoided = avoid(candidates, settings['avoid'])
+        write_table('avoided_candidates.csv', columns, avoided)
+        print(f'Left out {len(avoided)} candidates that match {settings["avoid"]}')
     chosen = select(candidates, settings)
     print(f'Folding {len(chosen)} of {len(candidates)} candidates')
 
     # The database tools expect p1_old-style columns to come from PulsarX, and the rest from here.
-    with open('selected_candidates.csv', 'w', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=[*candidate_file.FIELDS, 'cand_id_in_file', candidate_file.UUID])
-        writer.writeheader()
-        writer.writerows(chosen)
+    write_table('selected_candidates.csv', columns, chosen)
     if not chosen:
         return 0
     write_candfile('pulsarx.candfile', chosen)
@@ -77,7 +100,7 @@ def main():
     start = int(segment['segment_start_sample'])
     length = int(segment['segment_nsamples'])
     # PulsarX crashes with 1 s subintegrations.
-    subint = settings['subint_length'] or max(2, length * float(header['tsamp']) / 64)
+    subint = settings['subint_length'] or max(2, int(length * float(header['tsamp']) / 64))      # whole seconds, as in v1
     if 'ifbf' in args.beam_name:
         beam = '--incoherent'
     else:

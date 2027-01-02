@@ -7,6 +7,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 * [injection.yaml](examples/injection.yaml): synthetic pulsars
 * [jerk_search.yaml](examples/jerk_search.yaml): acceleration and jerk searches with PRESTO
 * [slow_pulsars.yaml](examples/slow_pulsars.yaml): riptide
+* [compact_acceleration.yaml](examples/compact_acceleration.yaml) and [compact_template_bank.yaml](examples/compact_template_bank.yaml): the settings of COMPACT's production searches
 
 ---
 
@@ -36,7 +37,9 @@ Every setting you can use in the YAML file, with its default. You only need to w
 | `telescope` | `meerkat` | Passed to filtool and PulsarX |
 | `database`, `database_env` | `false` | Record the run in the database, with the login in this file |
 | `project`, `pipeline_name` | `COMPACT`, `one_ring_v2` | Names used in the database |
-| `keep_filterbank`, `keep_archives` | `false` | Also copy the cleaned filterbanks, or the `.ar` files, to the results |
+| `keep_filterbank` | `false` | Write the cleaned filterbanks to `filterbanks` in the results instead of the work directory |
+| `keep_archives` | `false` | Also copy the `.ar` files to the results |
+| `candyjar` | none | The `apsuse.meta` file of the observation. Packs all folds, with plots and PICS scores, for CandyJar |
 | `images` | from the profile | Use another container image, for example `images: {pulsarx: /path/to/pulsarx.sif}`. Template bank candidates are folded with `pulsarx_bank` instead |
 | `mounts` | none | Extra directories the containers must see (Docker only). The directory you start from is always visible. Docker can't mount a directory with a colon in its path |
 
@@ -57,7 +60,7 @@ Every setting you can use in the YAML file, with its default. You only need to w
 |---|---|---|
 | `name` | required | Your name for the search; used in directory names |
 | `engine` | required | `peasoup`, `presto` or `riptide` |
-| `segments` | `[1]` | `2` searches both halves, and `[1, 2, 4]` the full length, both halves and all quarters. `{name: start, start_sample: 0, nsamples: 1000000}` is one exact piece. Samples are counted after cleaning |
+| `segments` | `[1]` | `2` searches both halves, and `[1, 2, 4]` the full length, both halves and all quarters. `{name: start, start_sample: 0, nsamples: 1000000}` is one exact piece, and `{nsamples: 8388608, overlap: 0.5}` gives overlapping pieces of one length. These are called `chunk1of7` and so on, unless you add a `name`. Samples are counted after cleaning |
 | `fold` | | Changes any fold setting for this search only; `fold: false` skips folding |
 
 ---
@@ -69,7 +72,7 @@ Acceleration or template bank search on GPUs. Set `acc_start` and `acc_end`, or 
 | Setting | Default | Meaning |
 |---|---|---|
 | `acc_start`, `acc_end` | none | Accelerations to search, in m/s² |
-| `keplerian_template_bank` | none | File with an orbital template bank |
+| `keplerian_template_bank` | none | File with an orbital template bank, or a pattern such as `bank_ck*.txt` to search each part as its own job |
 | `min_snr` | 8 | Detection threshold |
 | `nharmonics` | 4 | Number of harmonic sums: 4 adds up to 16 harmonics |
 | `total_cands_limit` | 1000 | Keep at most this many candidates per job |
@@ -77,6 +80,7 @@ Acceleration or template bank search on GPUs. Set `acc_start` and `acc_end`, or 
 | `fft_size` | next power of 2 | Length of the FFT. Shorter data are padded |
 | `accel_tol`, `acc_pulse_width`, `dm_pulse_width` | peasoup's own | Control the steps in acceleration |
 | `ram_limit_gb` | 45 | Memory peasoup may use |
+| `ngpus` | 1 | GPUs per job |
 | `birdie_list`, `chan_mask` | none | Frequencies and channels to ignore |
 | `extra_args` | none | Other peasoup options |
 
@@ -144,14 +148,24 @@ These go in the `fold` block of the run, for all searches, or of one search.
 | Setting | Default | Meaning |
 |---|---|---|
 | `min_snr` | 8.5; presto 6; riptide 8 | Fold candidates at or above this search S/N |
-| `select` | none | Replaces `min_snr` with ranges, for example `{period: [0.001, 0.02], snr: [8, 1000]}`. A candidate is folded if any line accepts it. You can use any value in `candidates.xml`, such as `dm`, `acc` or `nh` |
+| `select` | none | Replaces `min_snr` with ranges, for example `{period: [0.001, 0.02], snr: [8, 1000], max_candidates: 50}`. A candidate is folded if any line accepts it. `max_candidates` limits that line. You can use any value in `candidates.xml`, such as `dm`, `acc` or `nh` |
 | `max_candidates` | 100 | Fold at most this many per job, strongest first |
+| `avoid` | none | A CSV file of periods not to fold, with the columns `period_ms`, `period_tolerance_ms`, `dm` and `dm_tolerance` |
+| `remove_duplicates` | `false` | Fold a signal that was found many times only once, see below |
+| `period_tolerance`, `dm_tolerance` | 1e-8 s, 100 | For `remove_duplicates` |
 | `template` | `auto` | Fold template. `auto` picks the MeerKAT L-band or UHF one |
 | `heuristics` | `true` | Write the alpha, beta, gamma and delta scores |
 | `pics`, `pics_models` | `false`, none | Also score with PICS, using the models in this directory |
 | `nbin_plan` | `-b 32 --nbinplan 0.01 64` | Phase bins: 32, and 64 for periods above 0.01 s |
 | `nsubband`, `subint_length` | 64, auto | Subbands, and the length of a subintegration in s. `auto` is 1/64 of the segment |
 | `algorithm`, `clfd_q_value`, `rfi_filter`, `extra_args` | `render`, 2, none, none | Passed to PulsarX |
+
+### remove_duplicates
+
+This is v1's candidate picker. It compares all candidates of one beam, search and segment, across all DM rows and coherent DMs, and makes the same choice as CandyPicker with v1's settings. The strongest candidate is kept, and weaker ones with the same period or a multiple of it are left out.
+
+* A signal found only twice is folded twice, as in v1.
+* Two files next to `candidates.xml`, ending in `_picked.xml` and `_rejected.xml`, show the result.
 
 ---
 
