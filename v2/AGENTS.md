@@ -59,6 +59,9 @@ database, then `tests/watchdog_without_kafka.py`.
 - **Candidates:** later steps read only `candidates.xml`. Accelerations are positive away from us. Period and acceleration
   refer to `segment_pepoch`; the notes in the README say where that is for each engine. A mistake here gives blurred folds, not an error.
 - **File names:** PulsarX cuts long names, so `bin/fold.py` folds under a short name and renames afterwards.
+- **PulsarX images:** template bank candidates are folded with `images.pulsarx_bank`, everything else with `images.pulsarx`.
+  Older PulsarX images only approximate the orbit: a 2.5-hour orbit lost a third of its S/N, without any error. Check a new image with
+  a fake binary pulsar before you change either.
 - **Colons:** result directories contain start times such as `21:34:17`, and containers cannot mount such paths.
 - **Results for the database:** a process reports them through `output_dp`, `output_dp_id` and `publish_dir`, in
   matching order.
