@@ -17,11 +17,12 @@ from sigproc_header import read_header
 
 def run(*command, log):
     with open(log, 'a') as f:
-        if subprocess.run([str(c) for c in command], stdout=f, stderr=subprocess.STDOUT).returncode:
+        status = subprocess.run([str(c) for c in command], stdout=f, stderr=subprocess.STDOUT).returncode
+        if status:
             f.flush()
             with open(log) as lines:
                 sys.stderr.write(''.join(lines.readlines()[-20:]))
-            raise RuntimeError(f"{' '.join(map(str, command))} failed")
+            raise RuntimeError(f"{' '.join(map(str, command))} failed (exit status {status})")
 
 
 def fast_length(n):

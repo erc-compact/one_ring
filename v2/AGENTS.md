@@ -71,6 +71,8 @@ database, then `tests/watchdog_without_kafka.py`, or `tests/kafka/start.sh` for 
 - **Empty results:** a search or fold that finds nothing is a success and must be recorded as one.
 - **Picker:** `bin/pick.py` must choose exactly what v1's CandyPicker chooses, including that a signal found
   only twice is kept twice.
+- **Users in Docker:** the containers run as the person who started the run, who is not in the image's list of users. `conf/docker.config`
+  adds them, because PRESTO crashes without it. Test as a normal user: as root, nothing of this shows.
 
 ## Add an engine
 
